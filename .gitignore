@@ -1,0 +1,14 @@
+.DS_Store
+*.pyc
+__pycache__/
+.env
+.env.*
+!.env.example
+
+# Local runtime data and generated artifacts
+plugin-server/data/*.json
+plugin-server/data/*.jsonl
+plugin-server/data/*.log
+plugin-server/data/model_config.json
+plugin-server/__pycache__/
+plugin-extension.zip

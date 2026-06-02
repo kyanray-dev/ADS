@@ -1,0 +1,94 @@
+.ad-survey-overlay {
+  position: fixed;
+  top: 0; left: 0; right: 0; bottom: 0;
+  background: rgba(0,0,0,0.5);
+  z-index: 999999;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: -apple-system, sans-serif;
+}
+.ad-survey-modal {
+  background: #fff;
+  border-radius: 12px;
+  padding: 24px;
+  max-width: 520px;
+  width: 90%;
+  max-height: 80vh;
+  overflow-y: auto;
+  box-shadow: 0 8px 32px rgba(0,0,0,0.2);
+}
+.ad-survey-title {
+  font-size: 18px;
+  font-weight: 600;
+  margin: 0 0 8px;
+}
+.ad-survey-desc {
+  font-size: 13px;
+  color: #666;
+  margin-bottom: 16px;
+}
+.ad-survey-section {
+  font-size: 14px;
+  font-weight: 500;
+  color: #1a73e8;
+  margin: 16px 0 8px;
+}
+.ad-survey-q {
+  margin-bottom: 12px;
+}
+.ad-survey-q-text {
+  display: block;
+  font-size: 13px;
+  margin-bottom: 6px;
+}
+.ad-survey-likert {
+  display: flex;
+  gap: 12px;
+}
+.ad-survey-likert label {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  cursor: pointer;
+  font-size: 12px;
+}
+.ad-survey-likert input { margin: 0 0 2px; }
+.ad-survey-comment {
+  width: 100%;
+  min-height: 60px;
+  padding: 8px;
+  border: 1px solid #ddd;
+  border-radius: 6px;
+  font-size: 13px;
+  resize: vertical;
+  margin-top: 8px;
+}
+.ad-survey-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 16px;
+}
+.ad-survey-btn {
+  flex: 1;
+  padding: 10px;
+  border: none;
+  border-radius: 6px;
+  font-size: 14px;
+  cursor: pointer;
+}
+.ad-survey-submit {
+  background: #1a73e8;
+  color: #fff;
+}
+.ad-survey-submit:hover { background: #1557b0; }
+.ad-survey-skip {
+  background: #f0f0f0;
+  color: #666;
+}
+.ad-survey-skip:hover { background: #e0e0e0; }
+.ad-survey-msg {
+  font-size: 12px;
+  color: #c5221f;
+  margin-top: 8px;
+}

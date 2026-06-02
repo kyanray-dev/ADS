@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AI对话广告助手</title>
+<style>
+:root {
+  color-scheme: light;
+  --blue: #1a73e8;
+  --blue-dark: #1557b0;
+  --text: #1f2328;
+  --muted: #667085;
+  --line: #e5e7eb;
+  --soft: #f6f8fb;
+  --green: #188038;
+}
+* { box-sizing: border-box; }
+body {
+  width: 340px;
+  margin: 0;
+  padding: 18px;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 13px;
+  color: var(--text);
+  background: #fff;
+}
+h3 { margin: 0 0 14px; font-size: 18px; line-height: 1.25; }
+label { display: block; margin-bottom: 5px; color: #555; font-size: 12px; }
+input, select {
+  width: 100%;
+  padding: 8px 9px;
+  border: 1px solid #d7dce2;
+  border-radius: 8px;
+  margin-bottom: 10px;
+  font-size: 13px;
+}
+button {
+  width: 100%;
+  min-height: 38px;
+  padding: 9px 12px;
+  background: var(--blue);
+  color: #fff;
+  border: none;
+  border-radius: 8px;
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 600;
+  margin-bottom: 8px;
+}
+button:hover { background: var(--blue-dark); }
+.btn-link {
+  background: none;
+  color: var(--blue);
+  padding: 6px;
+  font-size: 13px;
+  font-weight: 500;
+}
+.btn-link:hover { background: none; text-decoration: underline; }
+.msg { font-size: 12px; margin-top: 6px; padding: 7px 8px; border-radius: 6px; display: none; }
+.msg.err { display: block; background: #fce8e6; color: #c5221f; }
+.msg.ok { display: block; background: #e6f4ea; color: #137333; }
+.hidden { display: none; }
+.settings { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
+.user-info {
+  font-size: 13px;
+  color: var(--muted);
+  margin-bottom: 12px;
+}
+.user-info strong {
+  color: var(--text);
+  font-weight: 600;
+}
+.push-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 13px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--soft);
+  margin-bottom: 12px;
+}
+.push-title {
+  font-size: 14px;
+  font-weight: 700;
+  margin-bottom: 3px;
+}
+.push-status {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.35;
+}
+.switch {
+  position: relative;
+  display: block;
+  flex: 0 0 auto;
+  width: 48px;
+  height: 28px;
+  margin: 0;
+}
+.switch input {
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  margin: 0;
+}
+.switch-slider {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  background: #cfd6df;
+  transition: background 0.18s ease;
+}
+.switch-slider::after {
+  content: "";
+  position: absolute;
+  width: 22px;
+  height: 22px;
+  top: 3px;
+  left: 3px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(16, 24, 40, 0.25);
+  transition: transform 0.18s ease;
+}
+.switch input:checked + .switch-slider { background: var(--blue); }
+.switch input:checked + .switch-slider::after { transform: translateX(20px); }
+.research-note {
+  border: 1px solid #d8e4ff;
+  border-radius: 10px;
+  background: #f5f8ff;
+  padding: 12px;
+  color: #344054;
+  line-height: 1.55;
+  margin-top: 10px;
+}
+.research-note-title {
+  color: #1d4ed8;
+  font-weight: 700;
+  margin-bottom: 5px;
+}
+.research-note p {
+  margin: 0 0 7px;
+}
+.research-note p:last-child { margin-bottom: 0; }
+</style>
+</head>
+<body>
+<!-- Login View -->
+<div id="loginView">
+  <h3>登录</h3>
+  <label>昵称</label>
+  <input type="text" id="loginNick">
+  <label>密码</label>
+  <input type="password" id="loginPwd">
+  <button id="loginBtn">登录</button>
+  <button class="btn-link" id="toRegister">没有账号？注册</button>
+  <div class="msg" id="loginMsg"></div>
+</div>
+
+<!-- Register View -->
+<div id="registerView" class="hidden">
+  <h3>注册</h3>
+  <label>昵称</label>
+  <input type="text" id="regNick">
+  <label>密码</label>
+  <input type="password" id="regPwd">
+  <label>性别</label>
+  <select id="regGender">
+    <option value="">请选择</option>
+    <option>男</option><option>女</option><option>其他</option><option>不愿透露</option>
+  </select>
+  <label>年龄段</label>
+  <select id="regAge">
+    <option value="">请选择</option>
+    <option>18岁以下</option><option>18-24岁</option><option>25-34岁</option><option>35-44岁</option><option>45-54岁</option><option>55岁以上</option>
+  </select>
+  <label>学历</label>
+  <select id="regEdu">
+    <option value="">请选择</option>
+    <option>高中及以下</option><option>大专</option><option>本科</option><option>硕士</option><option>博士及以上</option>
+  </select>
+  <label>职业</label>
+  <select id="regOcc">
+    <option value="">请选择</option>
+    <option>学生</option><option>上班族</option><option>自由职业</option><option>教师/研究人员</option><option>其他</option>
+  </select>
+  <button type="button" id="regBtn">注册</button>
+  <button type="button" class="btn-link" id="toLogin">已有账号？登录</button>
+  <div class="msg" id="regMsg"></div>
+</div>
+
+<!-- Settings View (after login) -->
+<div id="settingsView" class="hidden">
+  <h3>AI对话广告助手</h3>
+  <div class="user-info">当前用户：<strong id="currentUser"></strong></div>
+  <div class="settings">
+    <div class="push-card">
+      <div>
+        <div class="push-title">广告推送</div>
+        <div class="push-status" id="enabledStatus">已开启，将在AI回复后展示相关广告。</div>
+      </div>
+      <label class="switch" aria-label="开启广告推送">
+        <input type="checkbox" id="enabled" checked>
+        <span class="switch-slider"></span>
+      </label>
+    </div>
+    <button type="button" id="saveBtn">保存设置</button>
+    <button type="button" class="btn-link" id="logoutBtn">退出登录</button>
+    <div class="msg" id="settingsMsg"></div>
+    <div class="research-note">
+      <div class="research-note-title">实验说明</div>
+      <p>本插件用于AI对话广告展示效果研究。广告推荐逻辑是：仅依据你在当前对话中发送的文本进行相关性匹配，用来模拟真实AI产品中的广告推荐场景。</p>
+      <p>实验过程中收集的数据包括：对话中的文本片段、展示的广告信息、反馈问卷回答等。这些数据将匿名上传至<COMPANY>云用于研究分析，不会在任何情况下用于商业目的或个人用途。</p>
+      <p>请放心，插件会尽量保护你的隐私：不会读取账号密码、完整浏览历史、本地文件或其他无关页面内容。用于研究的数据只包含必要的对话片段、广告展示结果和问卷反馈，并仅用于本研究分析。</p>
+    </div>
+  </div>
+</div>
+<script src="popup.js"></script>
+</body>
+</html>
