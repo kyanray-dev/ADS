@@ -13,6 +13,11 @@
   const INITIAL_SCAN_DELAY = 800;
   const MAX_WAIT = 45000;
   const MIN_RESPONSE_CHARS = 2;
+  const MAX_AI_CONTENT_CHARS = 2000;
+  const DEFAULT_AD_STYLE = "native-link";
+  const AD_STYLE_CARD = "card";
+  const AD_STYLE_NATIVE_LINK = "native-link";
+  const NATIVE_AD_CLASS = "ai-ad-native-link";
   const DOCUMENT_POSITION_FOLLOWING = 4;
   const observedRoots = new WeakSet();
   let surveyPageKey = getSurveyPageKey();
@@ -71,23 +76,32 @@
     "[class*='toolbar' i]",
   ];
 
-  const host = window.location.hostname;
-  const platform = PLATFORMS.find((p) => {
-    const matches = p.hostMatches || (p.hostMatch ? [p.hostMatch] : []);
-    const hostMatched = matches.some(
-      (match) => host === match || host.endsWith(`.${match}`)
-    );
-    if (!hostMatched) return false;
+  function findPlatform() {
+    const testPlatformName = window.__AD_PLUGIN_TEST_PLATFORM__;
+    if (testPlatformName) {
+      return PLATFORMS.find((p) => p.name === testPlatformName);
+    }
 
-    const pathMatches = p.pathMatches || [];
-    if (!pathMatches.length) return true;
+    const host = window.location.hostname;
+    return PLATFORMS.find((p) => {
+      const matches = p.hostMatches || (p.hostMatch ? [p.hostMatch] : []);
+      const hostMatched = matches.some(
+        (match) => host === match || host.endsWith(`.${match}`)
+      );
+      if (!hostMatched) return false;
 
-    const path = window.location.pathname || "/";
-    return pathMatches.some((match) => {
-      if (match instanceof RegExp) return match.test(path);
-      return path === match || path.startsWith(match);
+      const pathMatches = p.pathMatches || [];
+      if (!pathMatches.length) return true;
+
+      const path = window.location.pathname || "/";
+      return pathMatches.some((match) => {
+        if (match instanceof RegExp) return match.test(path);
+        return path === match || path.startsWith(match);
+      });
     });
-  });
+  }
+
+  const platform = findPlatform();
   if (!platform) return;
 
   console.log(LOG, "平台识别:", platform.name, "| URL:", location.href);
@@ -117,6 +131,25 @@
 
   function getText(el) {
     return normalizeText(el?.innerText || el?.textContent || "");
+  }
+
+  function describeElement(el) {
+    if (!el) return null;
+    return {
+      tag: el.tagName,
+      id: el.id || "",
+      className: typeof el.className === "string" ? el.className : "",
+      text: getText(el).substring(0, 120),
+    };
+  }
+
+  function getUrlParamText(names = []) {
+    const params = new URLSearchParams(window.location.search || "");
+    for (const name of names) {
+      const value = normalizeText(params.get(name));
+      if (value) return value;
+    }
+    return "";
   }
 
   function uniq(elements) {
@@ -214,6 +247,7 @@
   function hasAdForTurn(turn) {
     if (!turn) return false;
     if (turn.querySelector?.(`.${AD_CLASS}`)) return true;
+    if (turn.querySelector?.(`.${NATIVE_AD_CLASS}`)) return true;
     if (platform.insertMode === "after-turn") {
       return turn.nextElementSibling?.classList?.contains(AD_CLASS) || false;
     }
@@ -321,6 +355,14 @@
     return getCleanText(base);
   }
 
+  function getResponseText(container, turn) {
+    return getCleanText(
+      platform.feedbackContentSource === "turn"
+        ? turn || container
+        : container || turn
+    );
+  }
+
   function isRejectedUserText(text) {
     const value = normalizeText(text);
     if (value.length < MIN_RESPONSE_CHARS) return true;
@@ -393,10 +435,36 @@
     return true;
   }
 
-  function createAdElement(ad) {
+  function isPotentialResponseTarget(el) {
+    if (!el || !isVisible(el)) return false;
+    if (isRejectedElement(el)) return false;
+    if (isPageChromeElement(el)) return false;
+    if (el.closest(`.${AD_CLASS}`)) return false;
+
+    const text = getText(el);
+    if (text.length < MIN_RESPONSE_CHARS) return false;
+    if (isRejectedText(text)) return false;
+
+    const userSelectors = platform.userMessageSelectors || [];
+    if (userSelectors.some((sel) => matchesSelector(el, sel))) return false;
+    if (isInsideAny(el, userSelectors)) return false;
+
+    return true;
+  }
+
+  function normalizeAdStyle(style) {
+    return style === AD_STYLE_CARD ? AD_STYLE_CARD : AD_STYLE_NATIVE_LINK;
+  }
+
+  function getPlatformClassName() {
+    return (platform.name || "unknown").replace(/[^a-z0-9_-]/gi, "");
+  }
+
+  function createCardAdElement(ad) {
     const a = document.createElement("a");
-    const platformName = (platform.name || "unknown").replace(/[^a-z0-9_-]/gi, "");
+    const platformName = getPlatformClassName();
     a.className = `${AD_CLASS} ${AD_CLASS}--${platformName} gemini-ad-inline`;
+    a.dataset.adStyle = AD_STYLE_CARD;
     a.href = ad.link || "#";
     a.target = "_blank";
     a.rel = "noopener";
@@ -429,22 +497,73 @@
     return a;
   }
 
-  function openSurveyPopup(ad, userMessage, aiContent, nickname) {
-    if (!nickname || typeof createSurveyPopup !== "function") return;
-    createSurveyPopup(ad, userMessage, aiContent, platform.name, (surveyData) => {
-      surveyData.nickname = nickname;
-      chrome.runtime.sendMessage({ type: "FEEDBACK", data: surveyData });
-    });
+  function createNativeLinkAdElement(ad) {
+    const wrapper = document.createElement("span");
+    wrapper.className = `${AD_CLASS} ${NATIVE_AD_CLASS}`;
+    wrapper.dataset.adStyle = AD_STYLE_NATIVE_LINK;
+    wrapper.dataset.platform = getPlatformClassName();
+    wrapper.setAttribute("role", "note");
+
+    const prefix = document.createElement("span");
+    prefix.className = "ai-ad-native-prefix";
+    prefix.textContent = "相关产品推荐：";
+
+    const desc = document.createElement("span");
+    desc.className = "ai-ad-native-desc";
+    desc.textContent = ad.description ? `${ad.description}，` : "如果你需要进一步了解，可以看看 ";
+
+    const link = document.createElement("a");
+    link.className = "ai-ad-native-anchor";
+    link.href = ad.link || "#";
+    link.target = "_blank";
+    link.rel = "noopener";
+    link.textContent = ad.title || "相关推荐";
+
+    const suffix = document.createElement("span");
+    suffix.className = "ai-ad-native-suffix";
+    suffix.textContent = "。";
+
+    const badge = document.createElement("span");
+    badge.className = "ai-ad-native-badge";
+    badge.textContent = "广告";
+
+    wrapper.appendChild(prefix);
+    wrapper.appendChild(desc);
+    wrapper.appendChild(link);
+    wrapper.appendChild(suffix);
+    wrapper.appendChild(badge);
+    return wrapper;
   }
 
-  function setupSurveyTrigger(adEl, ad, userMessage, aiContent, nickname) {
+  function createAdElement(ad, adStyle) {
+    if (normalizeAdStyle(adStyle) === AD_STYLE_CARD) {
+      return createCardAdElement(ad);
+    }
+    return createNativeLinkAdElement(ad);
+  }
+
+  function openSurveyPopup(ad, userMessage, aiContent, nickname, adStyle) {
+    if (!nickname || typeof createSurveyPopup !== "function") return;
+    createSurveyPopup(
+      { ...ad, ad_style: adStyle },
+      userMessage,
+      aiContent,
+      platform.name,
+      (surveyData) => {
+        surveyData.nickname = nickname;
+        chrome.runtime.sendMessage({ type: "FEEDBACK", data: surveyData });
+      }
+    );
+  }
+
+  function setupSurveyTrigger(adEl, ad, userMessage, aiContent, nickname, adStyle) {
     surveyAdCount += 1;
 
     if (!nickname || typeof createSurveyPopup !== "function") return;
 
     if (surveyAdCount === 1) {
       setTimeout(() => {
-        openSurveyPopup(ad, userMessage, aiContent, nickname);
+        openSurveyPopup(ad, userMessage, aiContent, nickname, adStyle);
       }, 1500);
       return;
     }
@@ -454,7 +573,7 @@
       if (hasOpenedSurvey) return;
       hasOpenedSurvey = true;
       setTimeout(() => {
-        openSurveyPopup(ad, userMessage, aiContent, nickname);
+        openSurveyPopup(ad, userMessage, aiContent, nickname, adStyle);
       }, 300);
     });
   }
@@ -478,6 +597,11 @@
   function getLatestUserCandidate(container, responseTurn = null) {
     const selectors = platform.userMessageSelectors || [];
     const turn = responseTurn || getTurnContainer(container) || container;
+
+    const nearest = findNearestPreviousUserCandidate(container, turn);
+    if (nearest.text) return nearest;
+    if (platform.nearestUserOnly) return { text: "", el: null };
+
     const scopedRoot =
       container && platform.responseRootSelectors
         ? closestAny(container, platform.responseRootSelectors)
@@ -496,8 +620,10 @@
       }
     }
 
-    const fallback = findNearestPreviousUserCandidate(container, turn);
-    if (fallback.text) return fallback;
+    const urlParamText = getUrlParamText(platform.userMessageUrlParams || []);
+    if (urlParamText && !isRejectedUserText(urlParamText)) {
+      return { text: urlParamText, el: null };
+    }
 
     return { text: "", el: null };
   }
@@ -574,20 +700,141 @@
   }
 
   function getInsertContainer(container, turn) {
-    if (!platform.insertTarget) return container;
+    return getExplicitInsertTarget(container, turn) || container;
+  }
+
+  function getExplicitInsertTarget(container, turn, selector = platform.insertTarget) {
+    if (!selector) return null;
     return (
-      queryFirst(platform.insertTarget, turn || container) ||
-      queryFirst(platform.insertTarget, container) ||
-      container
+      (turn && matchesSelector(turn, selector) ? turn : null) ||
+      (container && matchesSelector(container, selector) ? container : null) ||
+      queryFirst(selector, turn || container) ||
+      queryFirst(selector, container) ||
+      null
     );
   }
 
-  function insertAdElement(container, turn, adEl) {
+  function canAppendNativeLink(target) {
+    if (!target || !target.appendChild) return false;
+    const tag = target.tagName?.toLowerCase();
+    return ![
+      "script",
+      "style",
+      "textarea",
+      "input",
+      "select",
+      "option",
+      "button",
+      "img",
+      "svg",
+      "canvas",
+      "table",
+      "thead",
+      "tbody",
+      "tfoot",
+      "tr",
+    ].includes(tag);
+  }
+
+  function getNativeLinkInsertContainer(container, turn) {
+    const platformTarget = getExplicitInsertTarget(
+      container,
+      turn,
+      platform.nativeLinkInsertTarget
+    );
+    if (canAppendNativeLink(platformTarget)) return platformTarget;
+
+    const insertContainer = getInsertContainer(container, turn);
+    if (canAppendNativeLink(insertContainer)) return insertContainer;
+
+    if (canAppendNativeLink(container)) return container;
+    if (canAppendNativeLink(turn)) return turn;
+    return null;
+  }
+
+  function getInsertAfterTarget(container, turn, adStyle) {
+    const selectors = [];
+    if (normalizeAdStyle(adStyle) === AD_STYLE_NATIVE_LINK) {
+      selectors.push(platform.nativeLinkInsertAfterTarget);
+    }
+    selectors.push(platform.insertAfterTarget);
+
+    for (const selector of selectors.filter(Boolean)) {
+      const target = getExplicitInsertTarget(container, turn, selector);
+      if (target?.parentElement) return target;
+    }
+    return null;
+  }
+
+  function getInsertBeforeTarget(container, turn, adStyle) {
+    const selectors = [];
+    if (normalizeAdStyle(adStyle) === AD_STYLE_NATIVE_LINK) {
+      selectors.push(platform.nativeLinkInsertBeforeTarget);
+    }
+    selectors.push(platform.insertBeforeTarget);
+
+    for (const selector of selectors.filter(Boolean)) {
+      const target = getExplicitInsertTarget(container, turn, selector);
+      if (target?.parentElement) return target;
+    }
+    return null;
+  }
+
+  function insertAdElement(container, turn, adEl, adStyle) {
+    const beforeTarget = getInsertBeforeTarget(container, turn, adStyle);
+    if (beforeTarget) {
+      beforeTarget.insertAdjacentElement("beforebegin", adEl);
+      return true;
+    }
+
+    const afterTarget = getInsertAfterTarget(container, turn, adStyle);
+    if (afterTarget) {
+      afterTarget.insertAdjacentElement("afterend", adEl);
+      return true;
+    }
+
+    if (normalizeAdStyle(adStyle) === AD_STYLE_NATIVE_LINK) {
+      const target = getNativeLinkInsertContainer(container, turn);
+      if (target) {
+        target.appendChild(adEl);
+        return true;
+      }
+      if (platform.preferInlineInsertTarget) {
+        if (canAppendNativeLink(container)) {
+          container.appendChild(adEl);
+          return true;
+        }
+        if (canAppendNativeLink(turn)) {
+          turn.appendChild(adEl);
+          return true;
+        }
+        return false;
+      }
+    }
+
+    if (platform.preferInlineInsertTarget) {
+      const target = getExplicitInsertTarget(container, turn);
+      if (canAppendNativeLink(target)) {
+        target.appendChild(adEl);
+        return true;
+      }
+      if (canAppendNativeLink(container)) {
+        container.appendChild(adEl);
+        return true;
+      }
+      if (canAppendNativeLink(turn)) {
+        turn.appendChild(adEl);
+        return true;
+      }
+      return false;
+    }
+
     if (platform.insertMode === "after-turn" && turn?.parentElement) {
       turn.insertAdjacentElement("afterend", adEl);
-      return;
+      return true;
     }
     getInsertContainer(container, turn).appendChild(adEl);
+    return true;
   }
 
   async function injectAd(container) {
@@ -609,11 +856,22 @@
       return;
     }
 
-    const { enabled } = await chrome.storage.sync.get({ enabled: true });
+    const { enabled, adStyle, nickname } = await chrome.storage.sync.get({
+      enabled: true,
+      adStyle: DEFAULT_AD_STYLE,
+      nickname: "",
+    });
     if (!enabled) {
       clearAllPending(container, turn, null);
+      console.warn(LOG, "广告推送已关闭，跳过注入");
       return;
     }
+    if (!nickname) {
+      clearAllPending(container, turn, null);
+      console.warn(LOG, "未登录插件账号，跳过注入");
+      return;
+    }
+    const normalizedAdStyle = normalizeAdStyle(adStyle);
 
     const userCandidate = getLatestUserCandidate(container, turn);
     const msg = userCandidate.text;
@@ -644,25 +902,64 @@
     markUserTurnHandled(userCandidate.el);
     clearAllPending(container, turn, userCandidate.el);
 
-    console.log(LOG, "请求广告匹配:", msg.substring(0, 40));
     try {
       const aiContent = getAiContentForFeedback(container, turn);
+      console.log(LOG, "请求广告匹配:", {
+        userMessage: msg.substring(0, 120),
+        aiContentLength: aiContent.length,
+        aiContentPreview: aiContent.substring(0, 120),
+      });
       const ad = await chrome.runtime.sendMessage({
         type: "MATCH_AD",
         userMessage: msg,
-        aiContent: aiContent.substring(0, 500),
+        aiContent: aiContent.substring(0, MAX_AI_CONTENT_CHARS),
         platform: platform.name,
         url: window.location.href,
+        adStyle: normalizedAdStyle,
       });
-      if (!ad || !ad.title) {
+      console.log(LOG, "广告匹配返回:", ad);
+      if (!ad) {
+        console.log(LOG, "广告匹配返回为空，本轮不展示广告", {
+          platform: platform.name,
+          userMessage: msg.substring(0, 120),
+          aiContentLength: aiContent.length,
+        });
+        return;
+      }
+      if (!ad.title) {
+        container.removeAttribute(PROCESSED_ATTR);
+        turn.removeAttribute(TURN_PROCESSED_ATTR);
         unmarkUserTurnHandled(userCandidate.el);
+        console.warn(LOG, "广告匹配返回缺少 title，跳过注入:", ad);
         return;
       }
 
-      const adEl = createAdElement(ad);
-      const { nickname } = await chrome.storage.sync.get({ nickname: "" });
-      setupSurveyTrigger(adEl, ad, msg, aiContent, nickname);
-      insertAdElement(container, turn, adEl);
+      const effectiveAdStyle = normalizeAdStyle(ad.ad_style || normalizedAdStyle);
+      const adEl = createAdElement(ad, effectiveAdStyle);
+      setupSurveyTrigger(adEl, ad, msg, aiContent, nickname, effectiveAdStyle);
+      const inserted = insertAdElement(container, turn, adEl, effectiveAdStyle);
+      if (!inserted) {
+        console.log(LOG, "未找到安全广告插入容器，本轮不再重试", {
+          adStyle: effectiveAdStyle,
+          container: describeElement(container),
+          turn: describeElement(turn),
+          explicitTarget: describeElement(getExplicitInsertTarget(container, turn)),
+          insertAfterTarget: describeElement(
+            getExplicitInsertTarget(container, turn, platform.insertAfterTarget)
+          ),
+          insertBeforeTarget: describeElement(
+            getExplicitInsertTarget(container, turn, platform.insertBeforeTarget)
+          ),
+          nativeTarget: describeElement(
+            getExplicitInsertTarget(container, turn, platform.nativeLinkInsertTarget)
+          ),
+          insertTargetSelector: platform.insertTarget || "",
+          insertAfterTargetSelector: platform.insertAfterTarget || "",
+          insertBeforeTargetSelector: platform.insertBeforeTarget || "",
+          nativeLinkInsertTargetSelector: platform.nativeLinkInsertTarget || "",
+        });
+        return;
+      }
       console.log(LOG, "广告已注入");
     } catch (e) {
       unmarkUserTurnHandled(userCandidate.el);
@@ -716,6 +1013,12 @@
         return;
       }
 
+      const responseText = getResponseText(el, turn);
+      if (!responseText || isRejectedText(responseText)) {
+        clearAllPending(el, turn, userCandidate.el);
+        return;
+      }
+
       if (text !== lastText) {
         lastText = text;
         stableSince = Date.now();
@@ -738,6 +1041,19 @@
     const selectors = platform.responseSelectors || [];
     const targets = [];
     const selectedTurns = new Set();
+
+    if (platform.latestResponseOnly) {
+      const potentialTargets = [];
+      for (const sel of selectors) {
+        for (const el of queryAll(sel, root)) {
+          if (!isPotentialResponseTarget(el)) continue;
+          potentialTargets.push(el);
+        }
+      }
+
+      const latest = pickLatest(potentialTargets);
+      return latest && isCandidateResponse(latest) ? [latest] : [];
+    }
 
     for (const sel of selectors) {
       for (const el of queryAll(sel, root)) {

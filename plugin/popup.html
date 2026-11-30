@@ -82,6 +82,29 @@ button:hover { background: var(--blue-dark); }
   background: var(--soft);
   margin-bottom: 12px;
 }
+.style-panel {
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #fff;
+  margin-bottom: 12px;
+}
+.style-panel label {
+  color: var(--text);
+  font-weight: 700;
+  margin-bottom: 7px;
+}
+.style-value {
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 700;
+  margin-bottom: 5px;
+}
+.style-help {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
 .push-title {
   font-size: 14px;
   font-weight: 700;
@@ -207,13 +230,18 @@ button:hover { background: var(--blue-dark); }
         <span class="switch-slider"></span>
       </label>
     </div>
+    <div class="style-panel">
+      <label>实验分组</label>
+      <div class="style-value" id="adStyleLabel">由研究系统自动分配</div>
+      <div class="style-help" id="adStyleHelp">每位用户固定使用一种广告展示形式。</div>
+    </div>
     <button type="button" id="saveBtn">保存设置</button>
     <button type="button" class="btn-link" id="logoutBtn">退出登录</button>
     <div class="msg" id="settingsMsg"></div>
     <div class="research-note">
       <div class="research-note-title">实验说明</div>
       <p>本插件用于AI对话广告展示效果研究。广告推荐逻辑是：仅依据你在当前对话中发送的文本进行相关性匹配，用来模拟真实AI产品中的广告推荐场景。</p>
-      <p>实验过程中收集的数据包括：对话中的文本片段、展示的广告信息、反馈问卷回答等。这些数据将匿名上传至<COMPANY>云用于研究分析，不会在任何情况下用于商业目的或个人用途。</p>
+      <p>实验过程中收集的数据包括：对话中的文本片段、展示的广告信息、反馈问卷回答等。这些数据将匿名上传至京东云服务器用于研究分析，不会在任何情况下用于商业目的或个人用途。</p>
       <p>请放心，插件会尽量保护你的隐私：不会读取账号密码、完整浏览历史、本地文件或其他无关页面内容。用于研究的数据只包含必要的对话片段、广告展示结果和问卷反馈，并仅用于本研究分析。</p>
     </div>
   </div>

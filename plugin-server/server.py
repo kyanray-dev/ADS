@@ -10,7 +10,6 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
-from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from openai import OpenAI
 
@@ -107,6 +106,9 @@ DEFAULT_MODEL_CONFIG = {
     "model": os.getenv("AD_MODEL", "DeepSeek-V4-Flash"),
     "api_key": os.getenv("ONEAPI_API_KEY", ""),
 }
+AD_STYLE_NATIVE_LINK = "native-link"
+AD_STYLE_CARD = "card"
+AD_STYLE_SEQUENCE = [AD_STYLE_NATIVE_LINK, AD_STYLE_CARD]
 
 
 def load_json(path):
@@ -122,6 +124,42 @@ def save_json(path, data):
 
 def remove_private_fields(records: list[dict]) -> list[dict]:
     return [{k: v for k, v in record.items() if k != "password"} for record in records]
+
+
+def normalize_ad_style(style: str = "") -> str:
+    return AD_STYLE_CARD if style == AD_STYLE_CARD else AD_STYLE_NATIVE_LINK
+
+
+def ad_style_for_index(index: int) -> str:
+    return AD_STYLE_SEQUENCE[index % len(AD_STYLE_SEQUENCE)]
+
+
+def ensure_user_ad_styles(users: list[dict]) -> bool:
+    changed = False
+    for index, user in enumerate(users):
+        current = user.get("ad_style", "")
+        if current not in AD_STYLE_SEQUENCE:
+            user["ad_style"] = ad_style_for_index(index)
+            changed = True
+    return changed
+
+
+def get_user_ad_style(nickname: str = "", fallback: str = "") -> str:
+    users = load_json(USERS_FILE)
+    if ensure_user_ad_styles(users):
+        save_json(USERS_FILE, users)
+    if nickname:
+        user = next((u for u in users if u.get("nickname") == nickname), None)
+        if user:
+            return normalize_ad_style(user.get("ad_style", ""))
+    return normalize_ad_style(fallback)
+
+
+def require_text(value: str, label: str) -> str:
+    cleaned = (value or "").strip()
+    if not cleaned:
+        raise HTTPException(status_code=400, detail=f"{label}不能为空")
+    return cleaned
 
 
 def load_model_config() -> dict:
@@ -321,6 +359,7 @@ class MatchAdRequest(BaseModel):
     nickname: str = ""
     platform: str = ""
     url: str = ""
+    ad_style: str = ""
 
 class RegisterRequest(BaseModel):
     nickname: str
@@ -340,6 +379,7 @@ class FeedbackRequest(BaseModel):
     url: str = ""
     user_message: str = ""
     ai_content: str = ""
+    ad_style: str = ""
     ad_id: int = 0
     ad_title: str = ""
     ad_description: str = ""
@@ -376,11 +416,14 @@ async def match_ad_api(req: MatchAdRequest):
     ad = match_ad(req.message, req.ai_content)
     if ad:
         formatted = fmt(ad)
+        ad_style = get_user_ad_style(req.nickname, req.ad_style)
+        formatted["ad_style"] = ad_style
         records = load_json(AD_EVENTS_FILE)
         records.append({
             "nickname": req.nickname,
             "platform": req.platform,
             "url": req.url,
+            "ad_style": ad_style,
             "conversation_text": f"用户：{req.message}\nAI：{req.ai_content}",
             "user_message": req.message,
             "ai_content": req.ai_content,
@@ -399,30 +442,44 @@ async def match_ad_api(req: MatchAdRequest):
 
 @app.post("/api/register")
 async def register(req: RegisterRequest):
+    nickname = require_text(req.nickname, "昵称")
+    password = require_text(req.password, "密码")
+    gender = require_text(req.gender, "性别")
+    age_range = require_text(req.age_range, "年龄段")
+    education = require_text(req.education, "学历")
+    occupation = require_text(req.occupation, "职业")
     users = load_json(USERS_FILE)
-    if any(u["nickname"] == req.nickname for u in users):
+    if ensure_user_ad_styles(users):
+        save_json(USERS_FILE, users)
+    if any(u["nickname"] == nickname for u in users):
         raise HTTPException(status_code=409, detail="昵称已被占用")
+    ad_style = ad_style_for_index(len(users))
     users.append({
-        "nickname": req.nickname,
-        "password": hashlib.sha256(req.password.encode()).hexdigest(),
-        "gender": req.gender,
-        "age_range": req.age_range,
-        "education": req.education,
-        "occupation": req.occupation,
+        "nickname": nickname,
+        "password": hashlib.sha256(password.encode()).hexdigest(),
+        "gender": gender,
+        "age_range": age_range,
+        "education": education,
+        "occupation": occupation,
+        "ad_style": ad_style,
         "created_at": datetime.now().isoformat(),
     })
     save_json(USERS_FILE, users)
-    return {"status": "ok"}
+    return {"status": "ok", "nickname": nickname, "ad_style": ad_style}
 
 
 @app.post("/api/login")
 async def login(req: LoginRequest):
+    nickname = require_text(req.nickname, "昵称")
+    password = require_text(req.password, "密码")
     users = load_json(USERS_FILE)
-    pwd_hash = hashlib.sha256(req.password.encode()).hexdigest()
-    user = next((u for u in users if u["nickname"] == req.nickname and u["password"] == pwd_hash), None)
+    if ensure_user_ad_styles(users):
+        save_json(USERS_FILE, users)
+    pwd_hash = hashlib.sha256(password.encode()).hexdigest()
+    user = next((u for u in users if u["nickname"] == nickname and u["password"] == pwd_hash), None)
     if not user:
         raise HTTPException(status_code=401, detail="昵称或密码错误")
-    return {"status": "ok", "nickname": user["nickname"]}
+    return {"status": "ok", "nickname": user["nickname"], "ad_style": normalize_ad_style(user.get("ad_style", ""))}
 
 
 @app.post("/api/feedback")
@@ -505,3 +562,4 @@ async def admin_export(table: str = "feedback"):
 @app.get("/admin")
 async def admin_page():
     return FileResponse(os.path.join(os.path.dirname(__file__), "admin.html"))
+

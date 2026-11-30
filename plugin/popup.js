@@ -1,14 +1,20 @@
 const DEFAULT_SERVER = "http://117.72.74.27";
+const DEFAULT_AD_STYLE = "native-link";
+const STYLE_LABELS = {
+  "native-link": "AI回复末尾文字链",
+  card: "独立广告卡片",
+};
 
 document.addEventListener("DOMContentLoaded", async () => {
-  const { nickname, serverUrl, enabled } = await chrome.storage.sync.get({
+  const { nickname, serverUrl, enabled, adStyle } = await chrome.storage.sync.get({
     nickname: "",
     serverUrl: DEFAULT_SERVER,
     enabled: true,
+    adStyle: DEFAULT_AD_STYLE,
   });
 
   if (nickname) {
-    showSettings(nickname, enabled);
+    showSettings(nickname, enabled, adStyle);
   } else {
     showLogin();
   }
@@ -33,8 +39,10 @@ document.addEventListener("DOMContentLoaded", async () => {
         const err = await resp.json();
         return showMsg("loginMsg", err.detail || "登录失败", true);
       }
-      await chrome.storage.sync.set({ nickname: nick });
-      showSettings(nick, true);
+      const data = await resp.json();
+      const assignedAdStyle = normalizeAdStyle(data.ad_style);
+      await chrome.storage.sync.set({ nickname: nick, adStyle: assignedAdStyle });
+      showSettings(nick, true, assignedAdStyle);
     } catch (e) {
       showMsg("loginMsg", "无法连接服务器", true);
     }
@@ -62,8 +70,13 @@ document.addEventListener("DOMContentLoaded", async () => {
         const err = await resp.json();
         return showMsg("regMsg", err.detail || "注册失败", true);
       }
-      await chrome.storage.sync.set({ nickname: fields.nickname });
-      showSettings(fields.nickname, true);
+      const data = await resp.json();
+      const assignedAdStyle = normalizeAdStyle(data.ad_style);
+      await chrome.storage.sync.set({
+        nickname: fields.nickname,
+        adStyle: assignedAdStyle,
+      });
+      showSettings(fields.nickname, true, assignedAdStyle);
     } catch (e) {
       showMsg("regMsg", "无法连接服务器", true);
     }
@@ -86,7 +99,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   // Logout
   document.getElementById("logoutBtn").addEventListener("click", async () => {
-    await chrome.storage.sync.remove("nickname");
+    await chrome.storage.sync.remove(["nickname", "adStyle"]);
     showLogin();
   });
 });
@@ -103,13 +116,14 @@ function showRegister() {
   document.getElementById("settingsView").classList.add("hidden");
 }
 
-function showSettings(nick, enabled) {
+function showSettings(nick, enabled, adStyle = DEFAULT_AD_STYLE) {
   document.getElementById("loginView").classList.add("hidden");
   document.getElementById("registerView").classList.add("hidden");
   document.getElementById("settingsView").classList.remove("hidden");
   document.getElementById("currentUser").textContent = nick;
   document.getElementById("enabled").checked = enabled;
   updateEnabledStatus(enabled);
+  updateAdStyleHelp(adStyle);
 }
 
 function updateEnabledStatus(enabled) {
@@ -118,6 +132,22 @@ function updateEnabledStatus(enabled) {
   el.textContent = enabled
     ? "已开启，将在AI回复后展示相关广告。"
     : "已关闭，不会在AI回复后展示广告。";
+}
+
+function updateAdStyleHelp(adStyle) {
+  const normalized = normalizeAdStyle(adStyle);
+  const label = document.getElementById("adStyleLabel");
+  if (label) label.textContent = STYLE_LABELS[normalized] || STYLE_LABELS[DEFAULT_AD_STYLE];
+
+  const el = document.getElementById("adStyleHelp");
+  if (!el) return;
+  el.textContent = normalized === "card"
+    ? "你被分配到独立广告卡片组；该分组由注册顺序自动决定，登录后保持不变。"
+    : "你被分配到AI回复末尾文字链组；该分组由注册顺序自动决定，登录后保持不变。";
+}
+
+function normalizeAdStyle(adStyle) {
+  return adStyle === "card" ? "card" : DEFAULT_AD_STYLE;
 }
 
 function showMsg(id, text, isErr) {

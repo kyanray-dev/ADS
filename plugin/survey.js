@@ -1,6 +1,8 @@
 // Survey popup injected after ad display
 // Creates a floating survey modal in the page
 
+const MAX_AI_CONTENT_CHARS = 2000;
+
 function createSurveyPopup(adData, userMessage, aiContent, platformName, onSubmit) {
   const overlay = document.createElement("div");
   overlay.className = "ad-survey-overlay";
@@ -78,11 +80,12 @@ function createSurveyPopup(adData, userMessage, aiContent, platformName, onSubmi
     data.platform = platformName;
     data.url = window.location.href;
     data.user_message = userMessage;
-    data.ai_content = aiContent.substring(0, 500);
+    data.ai_content = aiContent.substring(0, MAX_AI_CONTENT_CHARS);
     data.ad_id = adData.id || 0;
     data.ad_title = adData.title || "";
     data.ad_description = adData.description || "";
     data.ad_category = adData.category || "";
+    data.ad_style = adData.ad_style || "";
     onSubmit(data);
     overlay.remove();
   });

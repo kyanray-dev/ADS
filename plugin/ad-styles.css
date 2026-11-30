@@ -22,9 +22,12 @@
 }
 .ai-ad-inline--doubao {
   display: flex;
-  margin: 12px 0 0 48px;
-  width: min(720px, calc(100% - 48px));
-  max-width: calc(100% - 48px);
+  margin: 12px 0 0;
+  width: 100%;
+  max-width: 100%;
+  align-self: stretch;
+  grid-column: 1 / -1;
+  justify-self: stretch;
 }
 .gemini-ad-inline:hover {
   background: #e8eaed;
@@ -67,4 +70,63 @@
   color: #5f6368;
   flex-shrink: 0;
   font-weight: 500;
+}
+
+.ai-ad-native-link {
+  display: block;
+  margin: 0.85em 0 0;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  line-height: inherit;
+}
+
+.ai-ad-native-link[data-platform="doubao"] {
+  width: 100%;
+  max-width: 100%;
+  grid-column: 1 / -1;
+  justify-self: stretch;
+}
+
+.ai-ad-native-link::before {
+  content: "";
+  display: block;
+  width: 28px;
+  height: 1px;
+  margin: 0 0 0.65em;
+  background: currentColor;
+  opacity: 0.18;
+}
+
+.ai-ad-native-prefix {
+  font-weight: 600;
+}
+
+.ai-ad-native-desc {
+  color: inherit;
+}
+
+.ai-ad-native-anchor {
+  color: #1a73e8;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  font-weight: 600;
+}
+
+.ai-ad-native-anchor:hover {
+  color: #1557b0;
+}
+
+.ai-ad-native-badge {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 0.5em;
+  padding: 0.08em 0.42em;
+  border: 1px solid rgba(95, 99, 104, 0.28);
+  border-radius: 999px;
+  color: #5f6368;
+  font-size: 0.72em;
+  font-weight: 500;
+  line-height: 1.35;
+  vertical-align: 0.08em;
 }
