@@ -4,7 +4,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>AI Assistant</title>
-<script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+<script src="/static/vendor/markdown-it-15.0.3.min.js"></script>
+<script src="/static/viewability.js"></script>
 <style>
 :root {
   --bg: #1a1a2e;
@@ -66,6 +67,11 @@ body.centered .welcome { padding: 0 20px 80px; }
 .msg.assistant .msg-content { max-width: 85%; line-height: 1.7; font-size: 15px; }
 .msg.assistant .msg-content p { margin-bottom: 8px; }
 .msg.assistant .msg-content p:last-child { margin-bottom: 0; }
+.msg-content { overflow-wrap: anywhere; }
+.msg-content pre, .msg-content table { max-width: 100%; overflow-x: auto; }
+.msg-content img { max-width: 100%; height: auto; }
+.send-error { max-width: 720px; margin: 0 auto 8px; color: var(--text); font-size: 14px; }
+.send-error:empty { display: none; }
 .msg.assistant .msg-content ul, .msg.assistant .msg-content ol { margin: 8px 0; padding-left: 20px; }
 .msg.assistant .msg-content li { margin-bottom: 4px; }
 .msg.assistant .msg-content strong { font-weight: 600; }
@@ -80,7 +86,7 @@ body.centered .welcome { padding: 0 20px 80px; }
 .ad-inline:hover { background: var(--accent); color: #fff; }
 .ad-inline:hover .ad-inline-desc { color: rgba(255,255,255,0.8); }
 .ad-inline:hover .ad-inline-badge { background: rgba(255,255,255,0.2); color: #fff; }
-.ad-inline-icon { width: 36px; height: 36px; border-radius: 8px; background: var(--surface); display: flex; align-items: center; justify-content: center; flex-shrink: 0; font-size: 18px; }
+.ad-inline-image { width: 52px; height: 52px; border-radius: 8px; background: var(--surface); object-fit: cover; flex-shrink: 0; }
 .ad-inline-body { flex: 1; min-width: 0; }
 .ad-inline-title { font-size: 14px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ad-inline-desc { font-size: 12px; color: var(--text-secondary); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -88,7 +94,7 @@ body.centered .welcome { padding: 0 20px 80px; }
 .input-area { padding: 16px; border-top: 1px solid var(--border); }
 .input-box { max-width: 720px; margin: 0 auto; display: flex; align-items: center; gap: 10px; background: var(--input-bg); border: 1px solid var(--border); border-radius: 24px; padding: 6px 6px 6px 20px; transition: border-color 0.2s; }
 .input-box:focus-within { border-color: var(--accent); }
-.input-box input { flex: 1; border: none; background: transparent; font-size: 15px; color: var(--text); outline: none; }
+.input-box input { flex: 1; min-width: 0; border: none; background: transparent; font-size: 15px; color: var(--text); outline: none; }
 .input-box input::placeholder { color: var(--text-secondary); }
 .send-btn { width: 40px; height: 40px; border-radius: 50%; border: none; background: var(--accent); color: #fff; cursor: pointer; display: flex; align-items: center; justify-content: center; transition: background 0.2s; }
 .send-btn:hover { background: var(--accent-hover); }
@@ -113,14 +119,15 @@ body.centered .welcome { padding: 0 20px 80px; }
 </div>
 <div class="chat-area" id="chatArea">
   <div class="chat-inner" id="chatContainer">
-    <div class="welcome"><h2>你好，有什么可以帮你的？</h2><p>开始对话，探索更多可能</p></div>
+    <div class="welcome"><h2>你好，有什么可以帮你的？</h2><p>对话中的广告来自模拟商城，广告展示、点击和购物操作用于效果研究。</p></div>
   </div>
 </div>
 <div class="input-area">
-  <div class="input-box">
-    <input type="text" id="userInput" placeholder="输入你的问题..." autocomplete="off">
-    <button class="send-btn" id="sendBtn"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/></svg></button>
-  </div>
+  <p class="send-error" id="sendError" role="alert"></p>
+  <form class="input-box" id="composer">
+    <input type="text" id="userInput" aria-label="消息" placeholder="输入你的问题..." autocomplete="off">
+    <button class="send-btn" id="sendBtn" type="submit" aria-label="发送"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/></svg></button>
+  </form>
 </div>
 <script>
 const chatArea = document.getElementById('chatArea');
@@ -129,7 +136,23 @@ const userInput = document.getElementById('userInput');
 const sendBtn = document.getElementById('sendBtn');
 const themeBtn = document.getElementById('themeBtn');
 const eyeCareBtn = document.getElementById('eyeCareBtn');
-let messages = [];
+const messages = [];
+const markdown = window.markdownit?.({ html: false, linkify: true });
+const sendError = document.getElementById('sendError');
+const adImpressions = new AdImpressions(async (_element, id) => {
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const response = await fetch('/api/ad-events', {
+        method: 'POST', headers: {'Content-Type': 'application/json'}, keepalive: true,
+        body: JSON.stringify({ tracking_id: id, event: 'impression' }),
+        signal: AbortSignal.timeout(5000),
+      });
+      if (response.status < 500) return;
+    } catch (error) {
+      if (attempt === 2) console.warn('广告曝光未送达', error.message);
+    }
+  }
+});
 
 let theme = window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
 applyTheme(theme);
@@ -156,67 +179,102 @@ eyeCareBtn.addEventListener('click', () => {
   applyTheme(theme);
 });
 
-userInput.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) send(); });
-sendBtn.addEventListener('click', send);
-
-function escapeHtml(t) { const d = document.createElement('div'); d.textContent = t; return d.innerHTML; }
-
-function renderContent(role, text) {
-  if (role === 'assistant') return marked.parse(text);
-  return escapeHtml(text);
+function addAd(content, ad) {
+  let url;
+  try { url = new URL(ad.link, location.href); } catch { return; }
+  if (url.origin !== location.origin) return;
+  const card = document.createElement('a');
+  card.className = 'ad-inline';
+  card.href = url.href;
+  card.target = '_blank';
+  card.rel = 'sponsored noopener noreferrer';
+  card.innerHTML = `<div class="ad-inline-body"><div class="ad-inline-title"></div><div class="ad-inline-desc"></div></div>
+    <span class="ad-inline-badge">广告</span>`;
+  if (ad.image && ad.image.startsWith('/shop/images/')) {
+    const image = document.createElement('img');
+    image.className = 'ad-inline-image';
+    image.src = ad.image;
+    image.alt = '';
+    card.prepend(image);
+  }
+  card.querySelector('.ad-inline-title').textContent = ad.title || '';
+  card.querySelector('.ad-inline-desc').textContent = ad.description || '';
+  content.appendChild(card);
+  if (ad.tracking_id) adImpressions.observe(card, ad.tracking_id);
 }
 
-function addMsg(role, text, ad) {
+function addMessage(role) {
+  const message = document.createElement('div');
+  message.className = 'msg ' + role;
+  if (role === 'assistant') {
+    const avatar = document.querySelector('.logo').cloneNode(true);
+    avatar.className = 'avatar';
+    avatar.setAttribute('aria-hidden', 'true');
+    message.appendChild(avatar);
+  }
+  const content = document.createElement('div');
+  content.className = 'msg-content';
+  message.appendChild(content);
+  chatContainer.appendChild(message);
+  return content;
+}
+
+document.getElementById('composer').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const text = userInput.value.trim();
+  if (!text || sendBtn.disabled) return;
+  sendBtn.disabled = true;
+  userInput.readOnly = true;
+  userInput.value = '';
+  sendError.textContent = '';
   document.body.classList.remove('centered');
   const welcome = chatContainer.querySelector('.welcome');
-  if (welcome) welcome.remove();
-  const div = document.createElement('div');
-  div.className = `msg ${role}`;
-  let html = '';
-  if (role === 'assistant') html += `<div class="avatar"><svg viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 17.93c-3.95-.49-7-3.85-7-7.93 0-.62.08-1.21.21-1.79L9 15v1c0 1.1.9 2 2 2v1.93zm6.9-2.54c-.26-.81-1-1.39-1.9-1.39h-1v-3c0-.55-.45-1-1-1H8v-2h2c.55 0 1-.45 1-1V7h2c1.1 0 2-.9 2-2v-.41c2.93 1.19 5 4.06 5 7.41 0 2.08-.8 3.97-2.1 5.39z"/></svg></div>`;
-  html += `<div class="msg-content">${renderContent(role, text)}`;
-  if (ad) {
-    html += `<a class="ad-inline" href="${ad.link}" target="_blank">
-      <div class="ad-inline-icon">🛒</div>
-      <div class="ad-inline-body"><div class="ad-inline-title">${escapeHtml(ad.title)}</div><div class="ad-inline-desc">${escapeHtml(ad.description)}</div></div>
-      <span class="ad-inline-badge">推荐</span></a>`;
-  }
-  html += '</div>';
-  div.innerHTML = html;
-  chatContainer.appendChild(div);
-  chatArea.scrollTop = chatArea.scrollHeight;
-}
+  if (welcome) welcome.hidden = true;
 
-async function send() {
-  const text = userInput.value.trim();
-  if (!text) return;
-  userInput.value = '';
-  messages.push({role: 'user', content: text});
-  addMsg('user', text);
-  sendBtn.disabled = true;
-
-  const loader = document.createElement('div');
-  loader.className = 'msg assistant';
-  loader.innerHTML = `<div class="avatar"><svg viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2z"/></svg></div><div class="msg-content"><div class="typing"><span></span><span></span><span></span></div></div>`;
-  chatContainer.appendChild(loader);
+  const turn = {role: 'user', content: text};
+  const userBubble = addMessage('user');
+  userBubble.textContent = text;
+  const assistantBubble = addMessage('assistant');
+  assistantBubble.innerHTML = '<div class="typing" role="status" aria-label="正在生成回复"><span></span><span></span><span></span></div>';
   chatArea.scrollTop = chatArea.scrollHeight;
 
   try {
-    const res = await fetch('/api/chat', {
+    const response = await fetch('/api/chat', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({messages, style: 'friendly'})
+      body: JSON.stringify({messages: [...messages, turn], style: 'friendly'}),
+      signal: AbortSignal.timeout(75000),
     });
-    const data = await res.json();
-    chatContainer.removeChild(loader);
-    messages.push({role: 'assistant', content: data.reply});
-    addMsg('assistant', data.reply, data.ad);
-  } catch(e) {
-    chatContainer.removeChild(loader);
-    addMsg('assistant', '请求失败，请重试');
+    const data = await response.json().catch(() => null);
+    if (!response.ok) {
+      sendError.textContent = typeof data?.detail === 'string' ? data.detail : `请求失败（HTTP ${response.status}），请重试。`;
+    } else if (!data || typeof data.reply !== 'string' || !data.reply.trim()) {
+      sendError.textContent = '未收到有效回复，请重试。';
+    } else {
+      if (markdown) assistantBubble.innerHTML = markdown.render(data.reply);
+      else assistantBubble.textContent = data.reply;
+      if (data.ad) addAd(assistantBubble, data.ad);
+      messages.push(turn, {role: 'assistant', content: data.reply});
+      welcome?.remove();
+    }
+  } catch (error) {
+    sendError.textContent = error.name === 'TimeoutError' ? '回复超时，请重试。' : '无法连接对话服务，请检查网络后重试。';
+  } finally {
+    if (sendError.textContent) {
+      userBubble.parentElement.remove();
+      assistantBubble.parentElement.remove();
+      userInput.value = text;
+      if (welcome) {
+        welcome.hidden = false;
+        document.body.classList.add('centered');
+      }
+    }
+    sendBtn.disabled = false;
+    userInput.readOnly = false;
+    userInput.focus();
+    chatArea.scrollTop = chatArea.scrollHeight;
   }
-  sendBtn.disabled = false;
-}
+});
 </script>
 </body>
 </html>

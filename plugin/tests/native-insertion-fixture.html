@@ -88,7 +88,11 @@ window.__fixtureAd = {
   id: 9001,
   title: "测试推荐服务",
   description: "适合当前需求的测试产品",
-  link: "https://example.com/ad",
+  recommendation: { before: "如果每天通勤，可以看看", after: "，包里也放得下。" },
+  thumbnail: "data:image/webp;base64,UklGRm4AAABXRUJQVlA4IGIAAADwAQCdASoQAAwAAoBCJQBOgMX/nsu5tIAA/vYS/ydd3F26q+xww6nWh/2T79lDAx9jpjw2UHVp4W3MdAZygamHCNmPqLo5x6/Dl5CDsiWy0NNy6yAWrH/e5apAeefNvYAAAA==",
+  price: 59,
+  link: "https://study.invalid/go/36bc753c-634b-4395-a700-ee0b23bbae02",
+  tracking_id: "36bc753c-634b-4395-a700-ee0b23bbae02",
   category: "测试品类",
   ad_style: fixtureStyle
 };
@@ -99,7 +103,6 @@ window.chrome = {
     sendMessage: async (message) => {
       window.__fixtureMessages.push(message);
       if (message.type === "MATCH_AD") return params.has("noAd") ? null : window.__fixtureAd;
-      if (message.type === "FEEDBACK") return { status: "ok" };
       return null;
     }
   },
@@ -132,6 +135,39 @@ function renderFixture(platform) {
       </div>
     </main>`;
 
+  if (platform === "workbuddy") {
+    return `<main><div class="group-messages" data-user-message-id="turn-1">
+      <div data-user-message-id="turn-1"><div class="cr-self-bubble">${userText}</div></div>
+      <div data-message-id="reply-1"><div data-assistant-content data-assistant-copy-root>
+        <div data-tool-call-id="lookup"><div data-markdown-content>工具日志，正在读取文件。</div></div>
+        <div id="workbuddy-assistant" data-markdown-content>${answerText}</div>
+      </div></div></div></main>`;
+  }
+  if (platform === "wenxiaobai") {
+    return `<main><div class="Question_question_container__abc"><pre class="Question_question_content_pre__abc">${userText}</pre></div>
+      <div class="Answser_answer_container__abc"><div class="Answser_answer_content__abc">
+        <div id="wenxiaobai-assistant" class="markdown-body">${answerText}</div></div></div></main>`;
+  }
+  if (platform === "nami") {
+    return `<main class="js-message-list"><div class="js-message-item" data-id="turn-1">
+      <div><div class="whitespace-pre-line break-all">${userText}</div></div>
+      <section class="message-item-section"><div class="message-item-content">
+        <div id="nami-assistant" class="markdown-container">${answerText}</div></div></section></div></main>`;
+  }
+  if (platform === "so_search") {
+    return `<main class="chat-list-wrap"><div class="asd-w-chat-item question">${userText}</div>
+      <div class="ai-so-message-render"><div class="ai-so-message-render__cont">
+        <div class="aibox-markdown" id="so-search-assistant">${answerText}</div></div></div></main>`;
+  }
+  if (platform === "dola") {
+    return `<main><div class="bg-g-send-msg-bubble-bg">${userText}</div>
+      <div data-testid="message_assistant"><div class="flow-markdown-body" id="dola-assistant">${answerText}</div></div></main>`;
+  }
+  if (platform === "google_ai_studio") {
+    return `<main><ms-chat-turn><div class="user-prompt-container">${userText}</div></ms-chat-turn>
+      <ms-chat-turn><div id="aistudio-assistant" class="model-prompt-container">${answerText}</div></ms-chat-turn></main>`;
+  }
+
   if (platform === "gemini") {
     return `<div class="fixture-shell">
       <div class="query-text">${userText}</div>
@@ -142,6 +178,18 @@ function renderFixture(platform) {
   }
 
   if (platform === "doubao") {
+    if (params.get("variant") === "share") {
+      return `<div class="message-list-root-test">
+        <div class="message-item justify-end" data-message-id="user-share">${userText}</div>
+        <div id="doubao-assistant" class="message-item">
+          <div class="flex-col" style="display:flex; flex-direction:column">
+            <div data-message-id="assistant-share" class="flex-row rounded-2xl" style="display:flex; margin:0; padding:0; border:0">
+              <div class="flex-col" style="width:100%; min-width:0"><p>${answerText}</p></div>
+            </div>
+          </div>
+        </div>
+      </div>`;
+    }
     if (params.get("variant") === "current") {
       const previousTurnHtml = params.has("multiTurn")
         ? `<div class=" v_list_row">
@@ -238,6 +286,20 @@ function renderFixture(platform) {
   }
 
   if (platform === "kimi") {
+    if (params.get("variant") === "stream") {
+      return `<main>
+        <div class="segment segment-im"><div class="segment-content-box">
+          <div class="user-content">给我推荐一副运动耳机</div>
+        </div></div>
+        <div><span>星期四 14:20</span></div>
+        <div id="kimi-assistant" class="segment segment-assistant"><div class="segment-container">
+          <div class="segment-content"><div class="segment-content-box">
+            <div class="process-flow__status">正在了解用途</div>
+            <div class="last-node"><div class="markdown"><p>我先查一下</p></div></div>
+          </div></div>
+        </div></div>
+      </main>`;
+    }
     return `<div class="chat-content-list">
       <div class="segment-user"><div class="segment-content-box">${userText}</div></div>
       <div id="kimi-assistant" class="segment-assistant">
@@ -575,10 +637,17 @@ document.getElementById("fixture-root").innerHTML = renderFixture(fixturePlatfor
 <script>
 const fixtureAssetVersion = Date.now();
 document.write(`<script src="../platforms.js?v=${fixtureAssetVersion}"><\/script>`);
+document.write(`<script src="../viewability.js?v=${fixtureAssetVersion}"><\/script>`);
 document.write(`<script src="../content.js?v=${fixtureAssetVersion}"><\/script>`);
 </script>
 <script>
 const expectedNativeTargets = {
+  workbuddy: "#workbuddy-assistant",
+  wenxiaobai: "#wenxiaobai-assistant",
+  nami: "#nami-assistant",
+  so_search: ".ai-so-message-render__cont",
+  dola: '[data-testid="message_assistant"]',
+  google_ai_studio: "#aistudio-assistant",
   chatgpt: "#chatgpt-assistant .markdown",
   gemini: "#gemini-assistant .markdown.markdown-main-panel",
   doubao: fixturePlatform === "doubao" && params.get("variant") === "current"
@@ -608,7 +677,7 @@ const expectedNativeTargets = {
   baichuan: "#baichuan-assistant .markdown",
   pi: "#pi-assistant .whitespace-pre-wrap",
   characterai: "#characterai-assistant .message-content",
-  lmarena: "#lmarena-assistant .response-content",
+  lmarena: "#lmarena-assistant .prose",
   reka: "#reka-assistant",
   monica: "#monica-assistant .message-content",
   sider: "#sider-assistant .message-content",
@@ -651,11 +720,20 @@ window.runAdFixtureAssertions = async function runAdFixtureAssertions(options = 
 
   const anchor = ad.matches("a") ? ad : ad.querySelector("a");
   if (!anchor) throw new Error("Inserted ad has no jump link");
-  if (anchor.href !== "https://example.com/ad") {
+  if (anchor.href !== window.__fixtureAd.link) {
     throw new Error(`Unexpected ad link: ${anchor.href}`);
   }
 
-  if (!isCard) {
+  const isDoubaoShare = fixturePlatform === "doubao" && params.get("variant") === "share";
+  if (isDoubaoShare) {
+    const reply = document.querySelector("#doubao-assistant [data-message-id]");
+    if (reply.nextElementSibling !== ad ||
+        ad.getBoundingClientRect().top < reply.getBoundingClientRect().bottom - 1 ||
+        reply.firstElementChild.getBoundingClientRect().width !== reply.clientWidth) {
+      throw new Error("Doubao share ad must sit below the reply without shrinking it");
+    }
+  }
+  if (!isCard && !isDoubaoShare) {
     const target = document.querySelector(expectedNativeTargets[fixturePlatform]);
     if (!target) throw new Error(`Missing expected target for ${fixturePlatform}`);
     const expectsBeforeTarget = fixturePlatform === "doubao" && params.get("variant") === "current";
@@ -679,8 +757,18 @@ window.runAdFixtureAssertions = async function runAdFixtureAssertions(options = 
     if (expectsBeforeTarget && adRect.bottom > targetRect.top + 1) {
       throw new Error("Native ad overlapped Doubao action bar");
     }
-    if (!ad.textContent.includes("相关产品推荐")) {
-      throw new Error("Native ad prefix is missing");
+  }
+  if (isCard) {
+    const photo = ad.querySelector(".ai-ad-photo img");
+    const decoded = ad.querySelector(".ai-ad-photo canvas");
+    if (!(photo?.src === window.__fixtureAd.thumbnail || decoded?.width === 16) || !ad.textContent.includes("¥59")) {
+      throw new Error("Card did not use the selected product photo and price");
+    }
+  } else {
+    const {before, after} = window.__fixtureAd.recommendation;
+    if (!ad.textContent.startsWith(before + window.__fixtureAd.title + after) ||
+        ad.querySelector("a")?.textContent !== window.__fixtureAd.title) {
+      throw new Error("Native placement did not link the product inside the contextual sentence");
     }
   }
 

@@ -1,37 +1,42 @@
-# AI 对话广告助手
+# 有点东西 · 线上版
 
-AI 对话广告助手是「生成式 AI 对话广告效果研究」的实验工具。项目包括 Chromium 浏览器扩展、广告匹配服务、体验问卷和研究管理后台。
+浏览器扩展在支持的 AI 对话页推荐有点东西商城的商品，提供文字链和商品卡片。文字链使用本轮提问、AI 回复和商品规格生成推荐语，卡片显示对应商品主图。广告链接跳到独立商品页并记录来源。
 
-## 项目背景
+[官方安装页](https://ad.kyan.uno/extension/) · [GitHub 安装包](https://github.com/kyanray-dev/ADS/raw/refs/heads/main/plugin-server/downloads/plugin.zip) · [商城](https://shop.kyan.uno/) · [本地版仓库](https://github.com/kyanray-dev/ADS-LOCAL)
 
-用户会在生成式 AI 对话中比较商品、寻找服务或征求购买建议。广告可以在这些场景中提供相关信息，也可能打断对话，影响用户对回答的判断。同一条推广内容以正文中的链接或独立卡片呈现时，用户的感受可能不同。这个项目把两种展示形式带到实际的 AI 对话页面中，收集参与者使用后的反馈。
+## 安装与构建
 
-## 研究目的
+当前版本为 **1.7.0**，连接 `https://ad.kyan.uno`。解压安装包后，在 Chrome 或 Edge 的扩展管理页打开开发者模式，选择「加载已解压的扩展程序」。也可以直接加载仓库的 `plugin/` 目录。
 
-比较**原生文字链接**和**独立广告卡片**两种展示形式，观察用户对广告相关性、参考价值和侵入性的评价，以及对话体验满意度、继续使用意愿和广告点击意愿。问卷同时提供开放题，用于收集具体的使用体验与建议。
+修改前端后，从仓库根目录重新构建线上安装包。
 
-## 实现方式
+```sh
+python3 plugin-server/build_plugin.py --variant online
+```
 
-1. **识别当前对话。** 扩展使用 Manifest V3。各平台的页面适配由 [platforms.js](plugin/platforms.js) 管理。内容脚本监听页面变化，从当前轮次提取用户消息和 AI 回复片段，由扩展后台发给研究服务。
-2. **匹配研究广告。** [FastAPI 后端](plugin-server/server.py) 优先用关键词匹配本地[广告素材库](plugin-server/ads_database.json)，并在需要时调用已配置的模型判断商业意图和广告品类。匹配不到合适的广告时，页面不插入广告。
-3. **按固定分组渲染。** 后端在注册时交替分配两种展示形式，并将分组保存在研究账号中。原生文字链接插入 AI 回复的内容区域，独立卡片单独展示标题和简介。两种形式都带有广告标记，使用同一套广告匹配逻辑。
-4. **收集和导出反馈。** 扩展提供五级量表和开放题。后端使用 JSON 文件保存匹配事件和问卷反馈，研究人员可通过[管理后台](plugin-server/admin.html)查看记录并导出 CSV。
+## 推荐服务
 
-匹配请求会发送当前轮次的对话片段。匹配成功时，服务会记录对话片段、研究账号昵称、平台、页面地址、广告及实验分组。问卷提交时会保存评分和开放题回答。启用模型判断时，相关文本片段也会发送给所配置的模型服务。
+`plugin-server/` 包含 FastAPI 服务、商品目录、商城素材和发布脚本。需要 Python 3.11+。从仓库根目录启动开发实例。
 
-## 安装与使用
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install -r plugin-server/requirements.txt
+.venv/bin/python -m uvicorn server:app --app-dir plugin-server --host 127.0.0.1 --port 8126
+```
 
-1. [下载插件 ZIP](https://github.com/kyanray-dev/ADS/raw/refs/heads/main/plugin-server/downloads/plugin.zip) 并解压。
-2. 打开 Chrome 的 `chrome://extensions` 或 Edge 的 `edge://extensions`，开启开发者模式，选择「加载已解压的扩展程序」，选中含有 `manifest.json` 的目录。
-3. 点击插件图标注册或登录研究账号，然后在支持的 AI 对话平台正常使用。遇到研究广告时，可按页面提示填写问卷。
+服务可根据商品、品类或规格直接匹配目录。配置 OpenAI 兼容模型后，模型可从目录候选中协助选择商品，并为文字链挑选贴合对话的商品事实。模型设置可通过后台保存，也可用 `ONEAPI_BASE_URL`、`AD_MODEL`、`ONEAPI_API_KEY` 配置。模型启用时，相关对话片段会发送到配置的模型端点。部署参数见 `plugin-server/.env.example`。
 
-## 仓库结构
+线上研究后台使用 `ADS_ADMIN_USER` 与 `ADS_ADMIN_PASSWORD`。同一个广告编号关联展示、点击、商品浏览、加购和下单。可在后台对照文字链文案与行为明细。[线上效果后台](https://shop.kyan.uno/shop/admin/)
 
-| 路径 | 内容 |
-| --- | --- |
-| [`plugin/`](plugin/) | 扩展源码，包括平台适配、广告展示、弹窗和问卷 |
-| [`plugin-server/`](plugin-server/) | 匹配服务、账号与分组、广告素材库和数据管理后台 |
-| [`plugin-server/public/`](plugin-server/public/) | 面向参与者的研究介绍与下载页 |
-| [`plugin-server/downloads/`](plugin-server/downloads/) | 可解压后直接加载的插件安装包 |
+## 发布与验证
 
-扩展默认连接项目配置的研究服务。自建后端时，可参考 [`.env.example`](plugin-server/.env.example) 配置模型服务，并将扩展连接到自己的后端地址。
+`plugin-server/deploy/` 含 Nginx 和服务发布模板。同步发布前需要部署服务器的 SSH 权限。使用 `--host` 或 `ADS_SYNC_HOST` 传入地址，用 `--key` 指定已有的 SSH 密钥文件。
+
+```sh
+.venv/bin/python plugin-server/deploy/sync_store.py sync --check
+.venv/bin/python -m unittest discover -s plugin-server/tests
+.venv/bin/python -m unittest discover -s Ads/tests
+.venv/bin/python -m unittest discover -s plugin-server/deploy -p 'test_*.py'
+```
+
+浏览器测试使用 Playwright 和 Chromium。安装 `playwright-core` 后，设置 `CHROMIUM_PATH` 指向本机 Chrome 或 Edge，再运行 `node --test plugin/tests/*.test.cjs`。

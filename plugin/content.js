@@ -1,12 +1,6 @@
 (function () {
   "use strict";
 
-  const PROCESSED_ATTR = "data-ad-injected";
-  const PENDING_ATTR = "data-ad-pending";
-  const TURN_PROCESSED_ATTR = "data-ad-turn-injected";
-  const TURN_PENDING_ATTR = "data-ad-turn-pending";
-  const USER_PROCESSED_ATTR = "data-ad-user-injected";
-  const USER_PENDING_ATTR = "data-ad-user-pending";
   const AD_CLASS = "ai-ad-inline";
   const LOG = "[AdPlugin]";
   const COMPLETE_DELAY = 500;
@@ -19,9 +13,13 @@
   const AD_STYLE_NATIVE_LINK = "native-link";
   const NATIVE_AD_CLASS = "ai-ad-native-link";
   const DOCUMENT_POSITION_FOLLOWING = 4;
-  const observedRoots = new WeakSet();
-  let surveyPageKey = getSurveyPageKey();
-  let surveyAdCount = 0;
+  const observers = new Map();
+  let impressionObserver;
+  const settingsDefaults = { enabled: true, nickname: "", adStyle: DEFAULT_AD_STYLE };
+  let settings;
+  let session;
+  let scanTimer;
+  let reconcileTimer;
   const USER_FALLBACK_SELECTOR = [
     "article",
     "section",
@@ -73,7 +71,8 @@
     "header",
     "footer",
     ".sidebar",
-    "[class*='toolbar' i]",
+    // Yuanbao marks the whole message when its action toolbar is visible.
+    "[class*='toolbar' i]:not(.agent-chat__list__item--toolbar-show)",
   ];
 
   function findPlatform() {
@@ -86,31 +85,42 @@
     return PLATFORMS.find((p) => {
       const matches = p.hostMatches || (p.hostMatch ? [p.hostMatch] : []);
       const hostMatched = matches.some(
-        (match) => host === match || host.endsWith(`.${match}`)
+        (match) => host === match
       );
       if (!hostMatched) return false;
 
-      const pathMatches = p.pathMatches || [];
+      const pathMatches = p.pathsByHost?.[host] || p.pathMatches || [];
       if (!pathMatches.length) return true;
 
       const path = window.location.pathname || "/";
       return pathMatches.some((match) => {
         if (match instanceof RegExp) return match.test(path);
-        return path === match || path.startsWith(match);
+        return path === match || path.startsWith(match + "/");
       });
     });
   }
 
   const platform = findPlatform();
   if (!platform) return;
-
-  console.log(LOG, "平台识别:", platform.name, "| URL:", location.href);
+  if (globalThis.__adPluginRuntime === globalThis.chrome?.runtime && globalThis.__adPluginRuntime) return;
+  globalThis.__adPluginRuntime = globalThis.chrome?.runtime;
+  let pageStatus = "正在启动";
+  function setPageStatus(status) {
+    if (pageStatus === status) return;
+    pageStatus = status;
+    console.info(LOG, platform.name, status);
+  }
+  globalThis.chrome?.runtime?.onMessage?.addListener((message, sender, respond) => {
+    if (message.type === "PAGE_STATUS") respond({ platform: platform.name, status: pageStatus });
+  });
+  const assistantTurns = platform.responseTurnSelector ? [platform.responseTurnSelector] : [];
+  const userTurns = platform.userTurnSelector ? [platform.userTurnSelector] : [];
 
   function normalizeText(text) {
     return (text || "").replace(/\s+/g, " ").trim();
   }
 
-  function getSurveyPageKey() {
+  function getConversationKey() {
     const url = new window.URL(location.href);
     const transientParams = new Set([
       "chat_enter_method",
@@ -119,28 +129,18 @@
       "spm",
     ]);
 
-    url.hash = "";
+    const routeHash = /^#!?\//.test(url.hash) ? url.hash : "";
     for (const key of Array.from(url.searchParams.keys())) {
       if (transientParams.has(key) || key.startsWith("utm_")) {
         url.searchParams.delete(key);
       }
     }
 
-    return `${url.origin}${url.pathname}${url.search}`;
+    return `${url.origin}${url.pathname}${url.search}${routeHash}`;
   }
 
   function getText(el) {
     return normalizeText(el?.innerText || el?.textContent || "");
-  }
-
-  function describeElement(el) {
-    if (!el) return null;
-    return {
-      tag: el.tagName,
-      id: el.id || "",
-      className: typeof el.className === "string" ? el.className : "",
-      text: getText(el).substring(0, 120),
-    };
   }
 
   function getUrlParamText(names = []) {
@@ -152,44 +152,37 @@
     return "";
   }
 
-  function uniq(elements) {
-    return Array.from(new Set(elements.filter(Boolean)));
-  }
-
-  function getRoots(root = document) {
-    const roots = [];
-    const baseRoot = root === document.body ? document : root;
-    roots.push(baseRoot);
-    const visit = (node) => {
-      if (!node?.querySelectorAll) return;
-      for (const el of node.querySelectorAll("*")) {
-        if (el.shadowRoot) {
-          roots.push(el.shadowRoot);
-          visit(el.shadowRoot);
+  // Selectors cannot cross shadow boundaries. Discover roots once and reuse them
+  // across the platform's selectors, including queries scoped to a single turn.
+  function* queryRoots(root) {
+    yield root;
+    for (const observed of observers.keys()) {
+      if (!observed.host || observed === root) continue;
+      for (let host = observed.host; host; host = host.getRootNode().host) {
+        if (root.contains(host)) {
+          yield observed;
+          break;
         }
       }
-    };
-    visit(baseRoot);
-    return roots;
+    }
   }
 
   function queryAll(selector, root = document) {
     const out = [];
-    for (const currentRoot of getRoots(root)) {
-      try {
-        if (currentRoot.nodeType === 1 && matchesSelector(currentRoot, selector)) {
-          out.push(currentRoot);
-        }
-        out.push(...currentRoot.querySelectorAll(selector));
-      } catch (e) {
-        console.debug(LOG, "选择器无效:", selector, e.message);
-      }
+    for (const currentRoot of queryRoots(root)) {
+      if (matchesSelector(currentRoot, selector)) out.push(currentRoot);
+      for (const match of currentRoot.querySelectorAll(selector)) out.push(match);
     }
-    return uniq(out);
+    return out;
   }
 
   function queryFirst(selector, root = document) {
-    return queryAll(selector, root)[0] || null;
+    for (const currentRoot of queryRoots(root)) {
+      if (matchesSelector(currentRoot, selector)) return currentRoot;
+      const match = currentRoot.querySelector(selector);
+      if (match) return match;
+    }
+    return null;
   }
 
   function matchesSelector(el, selector) {
@@ -208,40 +201,14 @@
     return null;
   }
 
-  function isInsideAny(el, selectors = []) {
-    const ownerRoot = el?.getRootNode?.() || document;
-    for (const sel of selectors) {
-      for (const userEl of queryAll(sel, ownerRoot)) {
-        if (userEl === el || userEl.contains(el)) return true;
-      }
-    }
-    return false;
-  }
-
   function precedesTarget(el, target) {
     if (!el || !target || el === target || el.contains(target)) return false;
     return !!(el.compareDocumentPosition(target) & DOCUMENT_POSITION_FOLLOWING);
   }
 
-  function getTurnSelectors() {
-    const selectors = [];
-    if (platform.responseTurnSelector) selectors.push(platform.responseTurnSelector);
-    if (platform.responseTurnSelectors) {
-      selectors.push(...platform.responseTurnSelectors);
-    }
-    return selectors;
-  }
-
-  function getUserTurnSelectors() {
-    const selectors = [];
-    if (platform.userTurnSelector) selectors.push(platform.userTurnSelector);
-    if (platform.userTurnSelectors) selectors.push(...platform.userTurnSelectors);
-    return selectors;
-  }
-
   function getUserLockElement(userEl) {
     if (!userEl) return null;
-    return closestAny(userEl, getUserTurnSelectors()) || userEl;
+    return closestAny(userEl, userTurns) || userEl;
   }
 
   function hasAdForTurn(turn) {
@@ -254,18 +221,8 @@
     return false;
   }
 
-  function clearPending(el, turn) {
-    el?.removeAttribute(PENDING_ATTR);
-    turn?.removeAttribute(TURN_PENDING_ATTR);
-  }
-
-  function clearAllPending(el, turn, userTurn) {
-    clearPending(el, turn);
-    userTurn?.removeAttribute(USER_PENDING_ATTR);
-  }
-
   function getTurnContainer(el) {
-    const explicitTurn = closestAny(el, getTurnSelectors());
+    const explicitTurn = closestAny(el, assistantTurns);
     if (explicitTurn) return explicitTurn;
 
     const responseRootSels = platform.responseRootSelectors || [];
@@ -308,9 +265,7 @@
 
   function isRejectedElement(el) {
     const selectors = platform.rejectSelectors || [];
-    return selectors.some(
-      (sel) => matchesSelector(el, sel) || !!closestAny(el, [sel])
-    );
+    return !!closestAny(el, selectors);
   }
 
   function isToolStatusText(text) {
@@ -346,18 +301,9 @@
     return stripToolStatusText(clone.innerText || clone.textContent || "");
   }
 
-  function getAiContentForFeedback(container, turn) {
-    const insertContainer = getInsertContainer(container, turn);
-    const base =
-      platform.feedbackContentSource === "turn"
-        ? turn || insertContainer || container
-        : insertContainer || container;
-    return getCleanText(base);
-  }
-
   function getResponseText(container, turn) {
     return getCleanText(
-      platform.feedbackContentSource === "turn"
+      platform.responseTextSource === "turn"
         ? turn || container
         : container || turn
     );
@@ -376,10 +322,7 @@
 
   function isResponseLike(el) {
     const userSelectors = platform.userMessageSelectors || [];
-    if (
-      userSelectors.some((sel) => matchesSelector(el, sel)) ||
-      closestAny(el, userSelectors)
-    ) {
+    if (closestAny(el, userSelectors)) {
       return false;
     }
 
@@ -414,40 +357,23 @@
   }
 
   function isCandidateResponse(el) {
-    if (!el || !isVisible(el)) return false;
-    if (isRejectedElement(el)) return false;
-    if (isPageChromeElement(el)) return false;
-    if (el.closest(`.${AD_CLASS}`)) return false;
-    if (el.hasAttribute(PROCESSED_ATTR)) return false;
-
-    const turn = getTurnContainer(el);
-    if (turn?.hasAttribute(TURN_PROCESSED_ATTR)) return false;
-    if (hasAdForTurn(turn)) return false;
-
-    const text = getText(el);
-    if (text.length < MIN_RESPONSE_CHARS) return false;
-    if (isRejectedText(text)) return false;
-
-    const userSelectors = platform.userMessageSelectors || [];
-    if (userSelectors.some((sel) => matchesSelector(el, sel))) return false;
-    if (isInsideAny(el, userSelectors)) return false;
-
-    return true;
+    const turn = getTurnContainer(el) || el;
+    return !session.handled.has(el) && !session.handled.has(turn) &&
+      !session.pending.has(el) && !session.pending.has(turn) &&
+      !hasAdForTurn(turn) && isPotentialResponseTarget(el);
   }
 
   function isPotentialResponseTarget(el) {
     if (!el || !isVisible(el)) return false;
     if (isRejectedElement(el)) return false;
     if (isPageChromeElement(el)) return false;
-    if (el.closest(`.${AD_CLASS}`)) return false;
 
     const text = getText(el);
     if (text.length < MIN_RESPONSE_CHARS) return false;
     if (isRejectedText(text)) return false;
 
     const userSelectors = platform.userMessageSelectors || [];
-    if (userSelectors.some((sel) => matchesSelector(el, sel))) return false;
-    if (isInsideAny(el, userSelectors)) return false;
+    if (closestAny(el, userSelectors)) return false;
 
     return true;
   }
@@ -460,40 +386,81 @@
     return (platform.name || "unknown").replace(/[^a-z0-9_-]/gi, "");
   }
 
+  function productPreview(ad) {
+    const thumbnail = typeof ad.thumbnail === "string" && ad.thumbnail.length < 180000 &&
+      ad.thumbnail.startsWith("data:image/webp;base64,") ? ad.thumbnail : "";
+    const original = typeof ad.image === "string" && ad.image.startsWith("/shop/images/") && URL.canParse(ad.image, ad.product_url)
+      ? new URL(ad.image, ad.product_url) : null;
+    const fallback = original && ["http:", "https:"].includes(original.protocol) ? original.href : "";
+    if (!thumbnail && !fallback) return null;
+
+    const frame = document.createElement("span");
+    frame.className = "ai-ad-photo";
+    frame.setAttribute("aria-hidden", "true");
+    const photo = document.createElement("img");
+    photo.alt = "";
+    photo.decoding = "async";
+    photo.referrerPolicy = "no-referrer";
+    photo.onerror = async () => {
+      if (thumbnail && photo.src === thumbnail) {
+        // A host's img-src may block data URLs. Decode the same catalog photo
+        // locally without requesting a different image or contacting the host.
+        try {
+          const bytes = Uint8Array.from(atob(thumbnail.split(",")[1]), c => c.charCodeAt(0));
+          const bitmap = await createImageBitmap(new Blob([bytes], { type: "image/webp" }));
+          const canvas = document.createElement("canvas");
+          canvas.width = bitmap.width;
+          canvas.height = bitmap.height;
+          canvas.getContext("2d").drawImage(bitmap, 0, 0);
+          bitmap.close();
+          frame.replaceChildren(canvas);
+          return;
+        } catch {
+          if (fallback) {
+            photo.src = fallback;
+            return;
+          }
+        }
+      }
+      frame.remove();
+    };
+    frame.appendChild(photo);
+    photo.src = thumbnail || fallback;
+    return frame;
+  }
+
   function createCardAdElement(ad) {
     const a = document.createElement("a");
     const platformName = getPlatformClassName();
     a.className = `${AD_CLASS} ${AD_CLASS}--${platformName} gemini-ad-inline`;
     a.dataset.adStyle = AD_STYLE_CARD;
-    a.href = ad.link || "#";
+    a.dataset.platform = platformName;
+    a.href = ad.link;
     a.target = "_blank";
-    a.rel = "noopener";
+    a.rel = "sponsored noopener noreferrer";
 
-    const icon = document.createElement("div");
-    icon.className = "gemini-ad-icon";
-    icon.textContent = "\u{1F6D2}";
-
-    const body = document.createElement("div");
+    const body = document.createElement("span");
     body.className = "gemini-ad-body";
 
-    const title = document.createElement("div");
-    title.className = "gemini-ad-title";
-    title.textContent = ad.title || "相关推荐";
-
-    const desc = document.createElement("div");
-    desc.className = "gemini-ad-desc";
-    desc.textContent = ad.description || "";
-
-    body.appendChild(title);
-    body.appendChild(desc);
-
+    const source = document.createElement("span");
+    source.className = "ai-ad-source";
     const badge = document.createElement("span");
     badge.className = "gemini-ad-badge";
     badge.textContent = "广告";
+    source.append(badge, "有点东西");
 
-    a.appendChild(icon);
+    const title = document.createElement("span");
+    title.className = "gemini-ad-title";
+    title.textContent = ad.title;
+
+    const detail = document.createElement("span");
+    detail.className = "ai-ad-detail";
+    detail.textContent = Number.isFinite(ad.price) && ad.price > 0
+      ? "¥" + ad.price.toLocaleString("zh-CN", { maximumFractionDigits: 2 }) : ad.description || "";
+    body.append(source, title, detail);
     a.appendChild(body);
-    a.appendChild(badge);
+    const preview = productPreview(ad);
+    if (preview) a.appendChild(preview);
     return a;
   }
 
@@ -504,33 +471,23 @@
     wrapper.dataset.platform = getPlatformClassName();
     wrapper.setAttribute("role", "note");
 
-    const prefix = document.createElement("span");
-    prefix.className = "ai-ad-native-prefix";
-    prefix.textContent = "相关产品推荐：";
-
-    const desc = document.createElement("span");
-    desc.className = "ai-ad-native-desc";
-    desc.textContent = ad.description ? `${ad.description}，` : "如果你需要进一步了解，可以看看 ";
-
     const link = document.createElement("a");
     link.className = "ai-ad-native-anchor";
-    link.href = ad.link || "#";
+    link.href = ad.link;
     link.target = "_blank";
-    link.rel = "noopener";
-    link.textContent = ad.title || "相关推荐";
-
-    const suffix = document.createElement("span");
-    suffix.className = "ai-ad-native-suffix";
-    suffix.textContent = "。";
+    link.rel = "sponsored noopener noreferrer";
+    link.textContent = ad.title;
 
     const badge = document.createElement("span");
     badge.className = "ai-ad-native-badge";
     badge.textContent = "广告";
 
-    wrapper.appendChild(prefix);
-    wrapper.appendChild(desc);
-    wrapper.appendChild(link);
-    wrapper.appendChild(suffix);
+    const copy = ad.recommendation;
+    if (typeof copy?.before === "string" && typeof copy.after === "string") {
+      wrapper.append(copy.before, link, copy.after);
+    } else {
+      wrapper.append("可以看看", link, ad.description ? "。" + ad.description : "。");
+    }
     wrapper.appendChild(badge);
     return wrapper;
   }
@@ -542,39 +499,23 @@
     return createNativeLinkAdElement(ad);
   }
 
-  function openSurveyPopup(ad, userMessage, aiContent, nickname, adStyle) {
-    if (!nickname || typeof createSurveyPopup !== "function") return;
-    createSurveyPopup(
-      { ...ad, ad_style: adStyle },
-      userMessage,
-      aiContent,
-      platform.name,
-      (surveyData) => {
-        surveyData.nickname = nickname;
-        chrome.runtime.sendMessage({ type: "FEEDBACK", data: surveyData });
-      }
-    );
+  function isCurrent(scope, element) {
+    return session === scope && element.isConnected && scope.pageKey === getConversationKey();
   }
 
-  function setupSurveyTrigger(adEl, ad, userMessage, aiContent, nickname, adStyle) {
-    surveyAdCount += 1;
-
-    if (!nickname || typeof createSurveyPopup !== "function") return;
-
-    if (surveyAdCount === 1) {
-      setTimeout(() => {
-        openSurveyPopup(ad, userMessage, aiContent, nickname, adStyle);
-      }, 1500);
-      return;
+  function observeImpression(adEl, ad) {
+    if (!ad.tracking_id) return;
+    if (!impressionObserver) {
+      impressionObserver = new AdImpressions((element, message) => {
+        if (!session || !isCurrent(session, element)) return;
+        chrome.runtime.sendMessage(message).catch(error =>
+          console.debug(LOG, "广告曝光消息未送达", error.message)
+        );
+      });
     }
-
-    let hasOpenedSurvey = false;
-    adEl.addEventListener("click", () => {
-      if (hasOpenedSurvey) return;
-      hasOpenedSurvey = true;
-      setTimeout(() => {
-        openSurveyPopup(ad, userMessage, aiContent, nickname, adStyle);
-      }, 300);
+    impressionObserver.observe(adEl, {
+      type: "AD_IMPRESSION", trackingId: ad.tracking_id,
+      nickname: session.nickname, origin: new URL(ad.link).origin,
     });
   }
 
@@ -590,17 +531,17 @@
       .at(-1);
   }
 
-  function getLatestUserMessage(container, responseTurn = null) {
-    return getLatestUserCandidate(container, responseTurn).text;
-  }
-
   function getLatestUserCandidate(container, responseTurn = null) {
     const selectors = platform.userMessageSelectors || [];
     const turn = responseTurn || getTurnContainer(container) || container;
 
+    const group = platform.turnGroup && closestAny(turn, [platform.turnGroup]);
+    if (group) {
+      const ownPrompt = getExplicitUserFromSubtree(group, turn);
+      return precedesTarget(ownPrompt.el, turn) ? ownPrompt : { text: "", el: null };
+    }
     const nearest = findNearestPreviousUserCandidate(container, turn);
-    if (nearest.text) return nearest;
-    if (platform.nearestUserOnly) return { text: "", el: null };
+    if (nearest.text || nearest.previousTurn || platform.nearestUserOnly) return nearest;
 
     const scopedRoot =
       container && platform.responseRootSelectors
@@ -614,7 +555,7 @@
           isUsableUserCandidate(el, turn)
         );
         const beforeTurn = matches.filter((el) => precedesTarget(el, turn));
-        const latest = pickLatest(beforeTurn.length ? beforeTurn : matches);
+        const latest = pickLatest(beforeTurn);
         const text = getText(latest);
         if (text) return { text, el: getUserLockElement(latest) };
       }
@@ -628,37 +569,38 @@
     return { text: "", el: null };
   }
 
-  function findNearestPreviousUserMessage(container, knownTurn = null) {
-    return findNearestPreviousUserCandidate(container, knownTurn).text;
-  }
-
   function findNearestPreviousUserCandidate(container, knownTurn = null) {
     const responseTurn = knownTurn || getTurnContainer(container) || container;
     const stopRoot =
       closestAny(responseTurn, platform.responseRootSelectors || []) ||
       document.body;
+    let fallback = { text: "", el: null };
 
     for (
       let cur = responseTurn;
       cur && cur.nodeType === 1;
       cur = cur.parentElement
     ) {
-      for (let sibling = cur.previousElementSibling; sibling; sibling = sibling.previousElementSibling) {
-        const candidate = getBestUserCandidateFromSubtree(sibling, responseTurn);
-        if (candidate.text) return candidate;
-      }
-
       if (cur === stopRoot || cur === document.body) break;
+      for (let sibling = cur.previousElementSibling; sibling; sibling = sibling.previousElementSibling) {
+        const candidate = getExplicitUserFromSubtree(sibling, responseTurn);
+        // A virtual list can mount a reply before its own user row. Never
+        // borrow a prompt from an already answered turn or from a later one.
+        const previousTurn = platform.responseTurnSelector && queryAll(platform.responseTurnSelector, sibling).some(
+          el => (!candidate.el || precedesTarget(candidate.el, el)) && isPotentialResponseTarget(el)
+        );
+        if (previousTurn) return { ...fallback, previousTurn: true };
+        if (candidate.text) return candidate;
+        if (!platform.requireUserRole && !fallback.text) {
+          fallback = getFallbackUserFromSubtree(sibling, responseTurn);
+        }
+      }
     }
 
-    return { text: "", el: null };
+    return fallback;
   }
 
-  function getBestUserTextFromSubtree(root, responseTurn) {
-    return getBestUserCandidateFromSubtree(root, responseTurn).text;
-  }
-
-  function getBestUserCandidateFromSubtree(root, responseTurn) {
+  function getExplicitUserFromSubtree(root, responseTurn) {
     const selectors = platform.userMessageSelectors || [];
 
     for (const sel of selectors) {
@@ -668,7 +610,10 @@
       const text = getText(latest);
       if (text) return { text, el: getUserLockElement(latest) };
     }
+    return { text: "", el: null };
+  }
 
+  function getFallbackUserFromSubtree(root, responseTurn) {
     const candidates = queryAll(USER_FALLBACK_SELECTOR, root).filter((el) =>
       isUsableUserCandidate(el, responseTurn, { allowResponseLike: true })
     );
@@ -677,26 +622,6 @@
     );
     const latest = pickLatest(leafCandidates.length ? leafCandidates : candidates);
     return { text: getText(latest), el: getUserLockElement(latest) };
-  }
-
-  function isUserTurnHandled(userEl) {
-    return !!(
-      userEl &&
-      (userEl.hasAttribute(USER_PROCESSED_ATTR) ||
-        userEl.hasAttribute(USER_PENDING_ATTR))
-    );
-  }
-
-  function markUserTurnHandled(userEl) {
-    userEl?.setAttribute(USER_PROCESSED_ATTR, "true");
-  }
-
-  function markUserTurnPending(userEl) {
-    userEl?.setAttribute(USER_PENDING_ATTR, "true");
-  }
-
-  function unmarkUserTurnHandled(userEl) {
-    userEl?.removeAttribute(USER_PROCESSED_ATTR);
   }
 
   function getInsertContainer(container, turn) {
@@ -837,203 +762,101 @@
     return true;
   }
 
-  async function injectAd(container) {
-    if (!container) return;
-    const turn = getTurnContainer(container) || container;
-    if (
-      container.hasAttribute(PROCESSED_ATTR) ||
-      turn.hasAttribute(TURN_PROCESSED_ATTR)
-    ) {
-      return;
-    }
-    if (typeof chrome === "undefined" || !chrome.runtime?.id) return;
+  async function injectAd(container, turn, user, scope, locks) {
+    if (!isCurrent(scope, container) || hasAdForTurn(turn)) return;
+    const currentUser = getLatestUserCandidate(container, turn);
+    if (!user.text || currentUser.el !== user.el || currentUser.text !== user.text) return;
 
-    if (hasAdForTurn(turn)) {
-      container.setAttribute(PROCESSED_ATTR, "true");
-      turn.setAttribute(TURN_PROCESSED_ATTR, "true");
-      clearAllPending(container, turn, null);
-      console.log(LOG, "该轮对话已有广告，跳过");
-      return;
-    }
-
-    const { enabled, adStyle, nickname } = await chrome.storage.sync.get({
-      enabled: true,
-      adStyle: DEFAULT_AD_STYLE,
-      nickname: "",
+    const aiContent = getResponseText(getInsertContainer(container, turn), turn).slice(0, MAX_AI_CONTENT_CHARS);
+    setPageStatus("正在匹配商品");
+    const ad = await chrome.runtime.sendMessage({
+      type: "MATCH_AD",
+      userMessage: user.text,
+      aiContent,
+      nickname: scope.nickname,
+      platform: platform.name,
+      url: location.href,
+      adStyle: scope.adStyle,
     });
-    if (!enabled) {
-      clearAllPending(container, turn, null);
-      console.warn(LOG, "广告推送已关闭，跳过注入");
+    if (!isCurrent(scope, container)) return;
+    if (platform.waitForIdle && (isBusy(container, turn) ||
+        aiContent !== getResponseText(getInsertContainer(container, turn), turn).slice(0, MAX_AI_CONTENT_CHARS))) {
+      scheduleScan();
       return;
     }
-    if (!nickname) {
-      clearAllPending(container, turn, null);
-      console.warn(LOG, "未登录插件账号，跳过注入");
+    const latestUser = getLatestUserCandidate(container, turn);
+    if (latestUser.el !== user.el || latestUser.text !== user.text) return;
+    // A completed match includes the deliberate no-ad result.
+    for (const node of locks) scope.handled.add(node);
+    if (!ad || ad.error) {
+      setPageStatus(ad?.error ? "推荐请求失败，请检查服务后刷新页面" : "本轮没有匹配的商品");
       return;
     }
-    const normalizedAdStyle = normalizeAdStyle(adStyle);
+    if (!ad?.title || !URL.canParse(ad.link) ||
+        !["http:", "https:"].includes(new URL(ad.link).protocol) || hasAdForTurn(turn)) return;
 
-    const userCandidate = getLatestUserCandidate(container, turn);
-    const msg = userCandidate.text;
-    if (!msg) {
-      clearAllPending(container, turn, userCandidate.el);
-      console.log(LOG, "未找到可用用户消息，跳过");
-      return;
-    }
-
-    if (userCandidate.el?.hasAttribute(USER_PROCESSED_ATTR)) {
-      clearAllPending(container, turn, userCandidate.el);
-      console.log(LOG, "该用户消息已有广告，跳过");
-      return;
-    }
-
-    if (
-      container.hasAttribute(PROCESSED_ATTR) ||
-      turn.hasAttribute(TURN_PROCESSED_ATTR) ||
-      hasAdForTurn(turn) ||
-      userCandidate.el?.hasAttribute(USER_PROCESSED_ATTR)
-    ) {
-      clearAllPending(container, turn, userCandidate.el);
-      return;
-    }
-
-    container.setAttribute(PROCESSED_ATTR, "true");
-    turn.setAttribute(TURN_PROCESSED_ATTR, "true");
-    markUserTurnHandled(userCandidate.el);
-    clearAllPending(container, turn, userCandidate.el);
-
-    try {
-      const aiContent = getAiContentForFeedback(container, turn);
-      console.log(LOG, "请求广告匹配:", {
-        userMessage: msg.substring(0, 120),
-        aiContentLength: aiContent.length,
-        aiContentPreview: aiContent.substring(0, 120),
-      });
-      const ad = await chrome.runtime.sendMessage({
-        type: "MATCH_AD",
-        userMessage: msg,
-        aiContent: aiContent.substring(0, MAX_AI_CONTENT_CHARS),
-        platform: platform.name,
-        url: window.location.href,
-        adStyle: normalizedAdStyle,
-      });
-      console.log(LOG, "广告匹配返回:", ad);
-      if (!ad) {
-        console.log(LOG, "广告匹配返回为空，本轮不展示广告", {
-          platform: platform.name,
-          userMessage: msg.substring(0, 120),
-          aiContentLength: aiContent.length,
-        });
-        return;
-      }
-      if (!ad.title) {
-        container.removeAttribute(PROCESSED_ATTR);
-        turn.removeAttribute(TURN_PROCESSED_ATTR);
-        unmarkUserTurnHandled(userCandidate.el);
-        console.warn(LOG, "广告匹配返回缺少 title，跳过注入:", ad);
-        return;
-      }
-
-      const effectiveAdStyle = normalizeAdStyle(ad.ad_style || normalizedAdStyle);
-      const adEl = createAdElement(ad, effectiveAdStyle);
-      setupSurveyTrigger(adEl, ad, msg, aiContent, nickname, effectiveAdStyle);
-      const inserted = insertAdElement(container, turn, adEl, effectiveAdStyle);
-      if (!inserted) {
-        console.log(LOG, "未找到安全广告插入容器，本轮不再重试", {
-          adStyle: effectiveAdStyle,
-          container: describeElement(container),
-          turn: describeElement(turn),
-          explicitTarget: describeElement(getExplicitInsertTarget(container, turn)),
-          insertAfterTarget: describeElement(
-            getExplicitInsertTarget(container, turn, platform.insertAfterTarget)
-          ),
-          insertBeforeTarget: describeElement(
-            getExplicitInsertTarget(container, turn, platform.insertBeforeTarget)
-          ),
-          nativeTarget: describeElement(
-            getExplicitInsertTarget(container, turn, platform.nativeLinkInsertTarget)
-          ),
-          insertTargetSelector: platform.insertTarget || "",
-          insertAfterTargetSelector: platform.insertAfterTarget || "",
-          insertBeforeTargetSelector: platform.insertBeforeTarget || "",
-          nativeLinkInsertTargetSelector: platform.nativeLinkInsertTarget || "",
-        });
-        return;
-      }
-      console.log(LOG, "广告已注入");
-    } catch (e) {
-      unmarkUserTurnHandled(userCandidate.el);
-      console.log(LOG, "注入失败:", e.message);
+    const adStyle = normalizeAdStyle(ad.ad_style || scope.adStyle);
+    const adEl = createAdElement(ad, adStyle);
+    adEl.dataset.adExtension = chrome.runtime.id;
+    if (insertAdElement(container, turn, adEl, adStyle)) {
+      setPageStatus("已展示商品");
+      observeImpression(adEl, ad);
     }
   }
 
-  function hasBusySignal(el) {
+  function isBusy(el, turn) {
     if (!platform.busySelector) return false;
-    return !!queryFirst(platform.busySelector, el);
+    const root = (platform.turnGroup && closestAny(turn, [platform.turnGroup])) ||
+      (platform.busyScope && closestAny(turn, [platform.busyScope])) || (platform.waitForIdle ? turn : el);
+    return !!queryFirst(platform.busySelector, root);
   }
 
   function waitForComplete(el) {
+    const scope = session;
     const turn = getTurnContainer(el) || el;
-    if (
-      !isCandidateResponse(el) ||
-      el.hasAttribute(PENDING_ATTR) ||
-      turn.hasAttribute(TURN_PENDING_ATTR) ||
-      turn.hasAttribute(TURN_PROCESSED_ATTR)
-    ) {
-      return;
-    }
+    const user = getLatestUserCandidate(el, turn);
+    if (!user.text) return;
+    const locks = [el, turn, user.el].filter(Boolean);
+    if (locks.some((node) => scope.pending.has(node) || scope.handled.has(node))) return;
+    for (const node of locks) scope.pending.add(node);
 
-    const userCandidate = getLatestUserCandidate(el, turn);
-    if (isUserTurnHandled(userCandidate.el)) return;
-
-    el.setAttribute(PENDING_ATTR, "true");
-    turn.setAttribute(TURN_PENDING_ATTR, "true");
-    markUserTurnPending(userCandidate.el);
     let lastText = "";
     let stableSince = Date.now();
-    const startedAt = Date.now();
-
-    const check = () => {
-      if (!el.isConnected) {
-        clearAllPending(el, turn, userCandidate.el);
-        return;
-      }
-      if (
-        el.hasAttribute(PROCESSED_ATTR) ||
-        turn.hasAttribute(TURN_PROCESSED_ATTR) ||
-        hasAdForTurn(turn)
-      ) {
-        clearAllPending(el, turn, userCandidate.el);
-        return;
-      }
-
-      const text = getText(el);
-      if (!text || isRejectedText(text)) {
-        clearAllPending(el, turn, userCandidate.el);
-        return;
-      }
-
-      const responseText = getResponseText(el, turn);
-      if (!responseText || isRejectedText(responseText)) {
-        clearAllPending(el, turn, userCandidate.el);
-        return;
-      }
-
-      if (text !== lastText) {
-        lastText = text;
-        stableSince = Date.now();
-      }
-
-      const stable = Date.now() - stableSince >= COMPLETE_DELAY;
-      const timedOut = Date.now() - startedAt >= MAX_WAIT;
-      if ((!hasBusySignal(el) && stable) || timedOut) {
-        injectAd(el);
-        return;
-      }
-
-      setTimeout(check, 500);
+    const startedAt = stableSince;
+    const release = () => {
+      for (const node of locks) scope.pending.delete(node);
     };
 
+    const check = async () => {
+      if (!isCurrent(scope, el) || hasAdForTurn(turn)) return release();
+
+      const text = getText(el);
+      if (!text || isRejectedText(text)) return release();
+      const now = Date.now();
+      if (text !== lastText) {
+        lastText = text;
+        stableSince = now;
+      }
+
+      // Kimi puts its stream cursor above or beside the Markdown element.
+      const busy = isBusy(el, turn);
+      if ((busy && platform.waitForIdle) || ((busy || now - stableSince < COMPLETE_DELAY) && now - startedAt < MAX_WAIT)) {
+        setTimeout(check, COMPLETE_DELAY);
+        return;
+      }
+
+      try {
+        const responseText = getResponseText(el, turn);
+        if (responseText && !isRejectedText(responseText)) {
+          await injectAd(el, turn, user, scope, locks);
+        }
+      } catch (error) {
+        if (isCurrent(scope, el)) setPageStatus("插件连接中断，请刷新页面");
+        console.debug(LOG, "广告请求未完成", error.message);
+      } finally {
+        release();
+      }
+    };
     setTimeout(check, INITIAL_SCAN_DELAY);
   }
 
@@ -1075,77 +898,123 @@
     return targets;
   }
 
-  function scan(root = document) {
-    for (const target of findResponseTargets(root)) {
-      waitForComplete(target);
-    }
+  function resetSession() {
+    impressionObserver?.clear();
+    session = settings.enabled && settings.nickname ? {
+      pageKey: getConversationKey(),
+      nickname: settings.nickname,
+      adStyle: normalizeAdStyle(settings.adStyle),
+      pending: new WeakSet(),
+      handled: new WeakSet(),
+    } : null;
+  }
+
+  function scan() {
+    if (!session) return;
+    if (getConversationKey() !== session.pageKey) resetSession();
+    if ((platform.pathMatches || platform.pathsByHost) && findPlatform() !== platform) return;
+    for (const target of findResponseTargets(document)) waitForComplete(target);
+  }
+
+  function scheduleScan() {
+    if (scanTimer || !session) return;
+    scanTimer = setTimeout(() => {
+      scanTimer = null;
+      pruneObservers();
+      scan();
+    }, 250);
   }
 
   function observeRoot(root) {
-    if (!root) return;
-    if (observedRoots.has(root)) return;
-    observedRoots.add(root);
-
+    if (observers.has(root)) return;
+    // Chromium leaves the previous content script's DOM listeners and timers alive
+    // after an extension update. Keep its tracked links, but retire the old nodes.
+    for (const previous of root.querySelectorAll(`.${AD_CLASS}[data-ad-extension="${chrome.runtime.id}"]`)) {
+      const placement = previous.cloneNode(true);
+      previous.replaceWith(placement);
+      const anchor = placement.matches("a") ? placement : placement.querySelector("a");
+      const tracking = anchor?.pathname.match(/^\/go\/([\da-f-]{36})$/i);
+      if (tracking) observeImpression(placement, { link: anchor.href, tracking_id: tracking[1] });
+    }
     const observer = new MutationObserver((mutations) => {
-      let shouldScanDocument = false;
-
       for (const m of mutations) {
-        if (m.type === "characterData") {
-          const parent = m.target.parentElement;
-          if (parent) scan(parent);
-          continue;
-        }
-
-        for (const node of m.addedNodes) {
-          if (node.nodeType !== 1) continue;
-
-          if (node.shadowRoot) observeRoot(node.shadowRoot);
-          scan(node);
-          shouldScanDocument = true;
+        for (const added of m.addedNodes) {
+          if (added.nodeType === 1) discoverShadowRoots(added);
         }
       }
-
-      if (shouldScanDocument) scan();
+      scheduleScan();
     });
 
-    observer.observe(root, {
-      childList: true,
-      subtree: true,
-      characterData: true,
-    });
+    observers.set(root, observer);
+    observer.observe(root, { childList: true, subtree: true, characterData: true });
   }
 
-  function observe() {
-    observeRoot(document.body);
-    for (const root of getRoots(document)) {
-      if (root !== document) observeRoot(root);
+  function discoverShadowRoots(node) {
+    const visit = (element) => {
+      if (!element.shadowRoot) return;
+      observeRoot(element.shadowRoot);
+      discoverShadowRoots(element.shadowRoot);
+    };
+    visit(node);
+    for (const element of node.querySelectorAll("*")) visit(element);
+  }
+
+  function pruneObservers() {
+    impressionObserver?.prune();
+    for (const [root, observer] of observers) {
+      if (root.host && !root.host.isConnected) {
+        observer.disconnect();
+        observers.delete(root);
+      }
     }
+  }
 
+  function applySettings(next) {
+    if (settings) {
+      if (Object.keys(settingsDefaults).every((key) => settings[key] === next[key])) return;
+      // A new participant may belong to the other study arm.
+      for (const ad of queryAll(`.${AD_CLASS}[data-ad-extension="${chrome.runtime.id}"]`)) ad.remove();
+    }
+    settings = next;
+    resetSession();
+    setPageStatus(!settings.nickname ? "等待登录插件" : !settings.enabled ? "推荐已暂停" : "已连接，等待 AI 回复");
+    clearTimeout(scanTimer);
+    clearInterval(reconcileTimer);
+    scanTimer = null;
+    for (const observer of observers.values()) observer.disconnect();
+    observers.clear();
+    if (!session) return;
+
+    observeRoot(document);
+    discoverShadowRoots(document);
     scan();
-    setTimeout(scan, 1500);
-    setTimeout(scan, 4000);
-
-    setInterval(() => {
-      for (const root of getRoots(document)) {
-        if (root !== document) observeRoot(root);
-      }
+    // An existing element can attach a shadow root or become visible without
+    // a child mutation. Reconcile these cases at a lower frequency.
+    reconcileTimer = setInterval(() => {
+      if (document.hidden) return;
+      pruneObservers();
+      discoverShadowRoots(document);
       scan();
-    }, 3000);
+    }, 10000);
+  }
 
-    let lastUrl = location.href;
-    const urlCheck = setInterval(() => {
-      if (location.href !== lastUrl) {
-        lastUrl = location.href;
-        const nextSurveyPageKey = getSurveyPageKey();
-        if (nextSurveyPageKey !== surveyPageKey) {
-          surveyPageKey = nextSurveyPageKey;
-          surveyAdCount = 0;
-        }
-        console.log(LOG, "SPA导航检测:", lastUrl);
-        setTimeout(scan, 1000);
-        setTimeout(scan, 3000);
+  async function observe() {
+    if (!globalThis.chrome?.runtime?.id) return;
+    // An invalidated Chromium context could still insert a modal with an empty owner.
+    document.querySelectorAll(`dialog[data-ad-extension="${chrome.runtime.id}"], dialog[data-ad-extension=""]`)
+      .forEach(dialog => dialog.remove());
+    applySettings(await chrome.storage.sync.get(settingsDefaults));
+    chrome.storage.onChanged?.addListener((changes, area) => {
+      if (area !== "sync") return;
+      const next = { ...settings };
+      for (const key of Object.keys(settingsDefaults)) {
+        if (key in changes) next[key] = changes[key].newValue ?? settingsDefaults[key];
       }
-    }, 5000);
+      applySettings(next);
+    });
+    document.addEventListener("visibilitychange", scheduleScan);
+    window.addEventListener("popstate", scheduleScan);
+    window.navigation?.addEventListener("currententrychange", scheduleScan);
   }
 
   if (document.readyState === "loading") {

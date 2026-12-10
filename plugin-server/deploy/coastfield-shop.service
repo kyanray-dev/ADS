@@ -1,0 +1,24 @@
+[Unit]
+Description=Coastfield storefront attribution
+After=network.target
+
+[Service]
+User=coastfield
+Group=coastfield
+WorkingDirectory=/opt/coastfield/current
+EnvironmentFile=/opt/ad-plugin-server/.env
+EnvironmentFile=/opt/coastfield/shared/service.env
+Environment=SHOP_PUBLIC_ORIGIN=https://shop.kyan.uno
+Environment=ADS_DATA_DIR=/opt/coastfield/shared/data
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/ad-plugin-server/.venv/bin/python -m uvicorn server:app --host 127.0.0.1 --port 8126 --proxy-headers
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/coastfield/shared/data
+
+[Install]
+WantedBy=multi-user.target

@@ -1,162 +1,169 @@
-const DEFAULT_SERVER = "http://117.72.74.27";
 const DEFAULT_AD_STYLE = "native-link";
 const STYLE_LABELS = {
   "native-link": "AI回复末尾文字链",
   card: "独立广告卡片",
 };
 
-document.addEventListener("DOMContentLoaded", async () => {
-  const { nickname, serverUrl, enabled, adStyle } = await chrome.storage.sync.get({
-    nickname: "",
-    serverUrl: DEFAULT_SERVER,
-    enabled: true,
-    adStyle: DEFAULT_AD_STYLE,
-  });
+const byId = (id) => document.getElementById(id);
 
-  if (nickname) {
-    showSettings(nickname, enabled, adStyle);
-  } else {
-    showLogin();
+function showView(id) {
+  for (const view of ["loginView", "registerView", "settingsView"]) {
+    byId(view).hidden = view !== id;
   }
+  for (const message of document.querySelectorAll(".msg")) message.textContent = "";
+}
 
-  // Navigation
-  document.getElementById("toRegister").addEventListener("click", showRegister);
-  document.getElementById("toLogin").addEventListener("click", showLogin);
+function showSettings(nickname, enabled, adStyle) {
+  showView("settingsView");
+  byId("currentUser").textContent = nickname;
+  byId("enabled").checked = enabled;
+  showEnabledStatus(enabled);
+  byId("adStyleLabel").textContent = STYLE_LABELS[adStyle] || STYLE_LABELS[DEFAULT_AD_STYLE];
+  checkActivePage();
+}
 
-  // Login
-  document.getElementById("loginBtn").addEventListener("click", async () => {
-    const nick = document.getElementById("loginNick").value.trim();
-    const pwd = document.getElementById("loginPwd").value;
-    if (!nick || !pwd) return showMsg("loginMsg", "请填写所有字段", true);
-    try {
-      const { serverUrl } = await chrome.storage.sync.get({ serverUrl: DEFAULT_SERVER });
-      const resp = await fetch(`${serverUrl}/api/login`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ nickname: nick, password: pwd }),
-      });
-      if (!resp.ok) {
-        const err = await resp.json();
-        return showMsg("loginMsg", err.detail || "登录失败", true);
-      }
-      const data = await resp.json();
-      const assignedAdStyle = normalizeAdStyle(data.ad_style);
-      await chrome.storage.sync.set({ nickname: nick, adStyle: assignedAdStyle });
-      showSettings(nick, true, assignedAdStyle);
-    } catch (e) {
-      showMsg("loginMsg", "无法连接服务器", true);
+async function checkActivePage() {
+  if (!chrome.tabs?.query) return;
+  const status = byId("pageStatus");
+  const reconnect = byId("reconnectPage");
+  reconnect.hidden = true;
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true }).catch(() => []);
+  if (!tab?.id) return;
+  status.hidden = false;
+  try {
+    const reply = await chrome.runtime.sendMessage({ type: "CONNECT_PAGE", tabId: tab.id });
+    if (reply?.platform && reply.status) {
+      status.textContent = `${reply.platform} · ${reply.status}`;
+      return;
     }
-  });
+  } catch {
+    // Tabs opened before installation or an extension reload may have no receiver.
+  }
+  const supported = isSupportedTab(tab.url);
+  if (!supported) {
+    status.textContent = tab.url ? "请在支持的 AI 页面打开插件" : "无法读取当前页面，请检查扩展的网站访问权限";
+    return;
+  }
+  status.textContent = "当前页面未连接，请刷新并允许插件访问此网站";
+  reconnect.hidden = false;
+  reconnect.onclick = () => chrome.tabs.reload(tab.id);
+}
 
-  // Register
-  document.getElementById("regBtn").addEventListener("click", async () => {
-    const fields = {
-      nickname: document.getElementById("regNick").value.trim(),
-      password: document.getElementById("regPwd").value,
-      gender: document.getElementById("regGender").value,
-      age_range: document.getElementById("regAge").value,
-      education: document.getElementById("regEdu").value,
-      occupation: document.getElementById("regOcc").value,
-    };
-    if (Object.values(fields).some((v) => !v)) return showMsg("regMsg", "请填写所有字段", true);
+function showEnabledStatus(enabled) {
+  byId("enabledStatus").textContent = enabled ? "已开启" : "已暂停";
+}
+
+function bindAuthForm(viewId, action, messageId, nextActionText) {
+  const form = byId(viewId);
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const button = form.querySelector('[type="submit"]');
+    if (button.disabled) return;
+    const fields = Object.fromEntries(new FormData(form));
+    fields.nickname = fields.nickname.trim();
+    const message = byId(messageId);
+    if (!fields.nickname) {
+      message.textContent = "请填写昵称";
+      form.elements.nickname.focus();
+      return;
+    }
+
+    const originalText = button.textContent;
+    message.textContent = "";
+    for (const control of form.elements) control.disabled = true;
+    button.textContent = nextActionText;
+
     try {
-      const { serverUrl } = await chrome.storage.sync.get({ serverUrl: DEFAULT_SERVER });
-      const resp = await fetch(`${serverUrl}/api/register`, {
+      const response = await fetch(`${DEFAULT_SERVER}/api/${action}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(fields),
+        redirect: "error",
+        signal: AbortSignal.timeout(15000),
       });
-      if (!resp.ok) {
-        const err = await resp.json();
-        return showMsg("regMsg", err.detail || "注册失败", true);
+      const data = await response.json().catch(() => null);
+      if (!response.ok || data?.status !== "ok") {
+        message.textContent = typeof data?.detail === "string"
+          ? data.detail
+          : `服务器未能确认${originalText}（HTTP ${response.status}）`;
+        return;
       }
-      const data = await resp.json();
-      const assignedAdStyle = normalizeAdStyle(data.ad_style);
-      await chrome.storage.sync.set({
-        nickname: fields.nickname,
-        adStyle: assignedAdStyle,
-      });
-      showSettings(fields.nickname, true, assignedAdStyle);
-    } catch (e) {
-      showMsg("regMsg", "无法连接服务器", true);
+
+      const nickname = data.nickname || fields.nickname;
+      const adStyle = data.ad_style === "card" ? "card" : DEFAULT_AD_STYLE;
+      try {
+        const { enabled } = await chrome.storage.sync.get({ enabled: true });
+        await chrome.storage.sync.set({ nickname, adStyle });
+        byId("loginView").reset();
+        byId("registerView").reset();
+        showSettings(nickname, enabled, adStyle);
+      } catch {
+        message.textContent = `${originalText}成功，但未能保存登录状态，请重新登录。`;
+      }
+    } catch {
+      message.textContent = "无法连接研究服务，请检查网络后重试。";
+    } finally {
+      for (const control of form.elements) control.disabled = false;
+      button.textContent = originalText;
     }
   });
+}
 
-  document.getElementById("enabled").addEventListener("change", () => {
-    updateEnabledStatus(document.getElementById("enabled").checked);
+document.addEventListener("DOMContentLoaded", async () => {
+  const name = chrome.runtime.getManifest().name;
+  document.title = byId("extensionName").textContent = name;
+  bindAuthForm("loginView", "login", "loginMsg", "正在登录…");
+  bindAuthForm("registerView", "register", "regMsg", "正在注册…");
+  byId("toRegister").addEventListener("click", () => {
+    showView("registerView");
+    byId("regNick").focus();
+  });
+  byId("toLogin").addEventListener("click", () => {
+    showView("loginView");
+    byId("loginNick").focus();
   });
 
-  // Save settings
-  document.getElementById("saveBtn").addEventListener("click", async () => {
+  const toggle = byId("enabled");
+  const logout = byId("logoutBtn");
+  toggle.addEventListener("change", async () => {
+    const enabled = toggle.checked;
+    toggle.disabled = logout.disabled = true;
+    byId("settingsMsg").textContent = "";
+    byId("enabledStatus").textContent = "正在保存…";
     try {
-      const enabled = document.getElementById("enabled").checked;
       await chrome.storage.sync.set({ enabled });
-      window.close();
-    } catch (e) {
-      showMsg("settingsMsg", "保存失败，请重试", true);
+      showEnabledStatus(enabled);
+      checkActivePage();
+    } catch {
+      toggle.checked = !enabled;
+      showEnabledStatus(toggle.checked);
+      byId("settingsMsg").textContent = "保存失败，请重试。";
+    } finally {
+      toggle.disabled = logout.disabled = false;
     }
   });
 
-  // Logout
-  document.getElementById("logoutBtn").addEventListener("click", async () => {
-    await chrome.storage.sync.remove(["nickname", "adStyle"]);
-    showLogin();
+  logout.addEventListener("click", async () => {
+    toggle.disabled = logout.disabled = true;
+    try {
+      await chrome.storage.sync.remove(["nickname", "adStyle"]);
+      showView("loginView");
+      byId("loginNick").focus();
+    } catch {
+      byId("settingsMsg").textContent = "退出登录失败，请重试。";
+    } finally {
+      toggle.disabled = logout.disabled = false;
+    }
   });
+
+  try {
+    const { nickname, enabled, adStyle } = await chrome.storage.sync.get({
+      nickname: "", enabled: true, adStyle: DEFAULT_AD_STYLE,
+    });
+    if (nickname) showSettings(nickname, enabled, adStyle);
+    else showView("loginView");
+  } catch {
+    showView("loginView");
+    byId("loginMsg").textContent = "无法读取登录状态，请重新打开插件再试。";
+  }
 });
-
-function showLogin() {
-  document.getElementById("loginView").classList.remove("hidden");
-  document.getElementById("registerView").classList.add("hidden");
-  document.getElementById("settingsView").classList.add("hidden");
-}
-
-function showRegister() {
-  document.getElementById("loginView").classList.add("hidden");
-  document.getElementById("registerView").classList.remove("hidden");
-  document.getElementById("settingsView").classList.add("hidden");
-}
-
-function showSettings(nick, enabled, adStyle = DEFAULT_AD_STYLE) {
-  document.getElementById("loginView").classList.add("hidden");
-  document.getElementById("registerView").classList.add("hidden");
-  document.getElementById("settingsView").classList.remove("hidden");
-  document.getElementById("currentUser").textContent = nick;
-  document.getElementById("enabled").checked = enabled;
-  updateEnabledStatus(enabled);
-  updateAdStyleHelp(adStyle);
-}
-
-function updateEnabledStatus(enabled) {
-  const el = document.getElementById("enabledStatus");
-  if (!el) return;
-  el.textContent = enabled
-    ? "已开启，将在AI回复后展示相关广告。"
-    : "已关闭，不会在AI回复后展示广告。";
-}
-
-function updateAdStyleHelp(adStyle) {
-  const normalized = normalizeAdStyle(adStyle);
-  const label = document.getElementById("adStyleLabel");
-  if (label) label.textContent = STYLE_LABELS[normalized] || STYLE_LABELS[DEFAULT_AD_STYLE];
-
-  const el = document.getElementById("adStyleHelp");
-  if (!el) return;
-  el.textContent = normalized === "card"
-    ? "你被分配到独立广告卡片组；该分组由注册顺序自动决定，登录后保持不变。"
-    : "你被分配到AI回复末尾文字链组；该分组由注册顺序自动决定，登录后保持不变。";
-}
-
-function normalizeAdStyle(adStyle) {
-  return adStyle === "card" ? "card" : DEFAULT_AD_STYLE;
-}
-
-function showMsg(id, text, isErr) {
-  const el = document.getElementById(id);
-  if (!el) return;
-  // Find or create msg element
-  let msg = el.querySelector(".msg") || el;
-  if (el.classList.contains("msg")) msg = el;
-  msg.textContent = text;
-  msg.className = "msg " + (isErr ? "err" : "ok");
-  setTimeout(() => { msg.className = "msg"; }, 3000);
-}

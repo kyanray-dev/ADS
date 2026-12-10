@@ -92,21 +92,86 @@ const COMMON_CHAT_REJECT_SELECTORS = [
   "[class*='composer' i]",
 ];
 
+// These sites expose distinct prompt and reply elements, even when both are
+// inside one chat turn. Only an identified prompt may supply recommendation text.
+function conversationPlatform(name, hostMatches, reply, prompt, turn, extra = {}) {
+  return {
+    name, hostMatches,
+    responseSelectors: reply,
+    userMessageSelectors: prompt,
+    responseTurnSelector: turn,
+    responseRootSelectors: ["main", '[role="main"]'],
+    requireUserRole: true,
+    latestResponseOnly: true,
+    waitForIdle: true,
+    busySelector: '[aria-busy="true"]',
+    rejectSelectors: COMMON_CHAT_REJECT_SELECTORS,
+    ...extra,
+  };
+}
+
 const PLATFORMS = [
+  conversationPlatform("workbuddy", ["www.workbuddy.cn", "workbuddy.cn", "www.workbuddy.ai", "workbuddy.ai",
+    "www.codebuddy.cn", "www.codebuddy.ai"],
+    ["[data-assistant-copy-root] [data-markdown-content]", '[class*="_assistantTextContent_"]'],
+    [".cr-self-bubble", '[class*="_userMessageText_"]', '[class*="_userMessageBubble_"]'],
+    '[data-assistant-copy-root], [class*="_assistantMessageContent_"]', {
+      pathMatches: ["/app", "/agents"],
+      pathsByHost: { "www.codebuddy.cn": ["/agents"], "www.codebuddy.ai": ["/agents"] },
+      turnGroup: ".group-messages[data-user-message-id]",
+      busyScope: "[data-message-id]",
+      busySelector: '[data-message-processing="true"], [aria-busy="true"]',
+      rejectSelectors: [...COMMON_CHAT_REJECT_SELECTORS, "[data-tool-call-id]", "[data-tool-name]",
+        "[data-tool-view]", ".tool-calls", ".assistant-message-tool", ".cr-process-row", ".cr-reasoning", '[class*="_toolCall"]',
+        '[class*="_thinking"]', '[data-content-block-type="thinking"]', '[data-content-block-type="tool_use"]', '[data-content-block-type="tool_result"]',
+        ".cr-self-bubble--editing", ".monaco-editor", ".xterm",
+        ".cr-agent--discarded", ".cr-self-message--discarded", '[role="dialog"]', '[class*="file-preview" i]', '[contenteditable="true"]'],
+    }),
+  conversationPlatform("wenxiaobai", ["www.wenxiaobai.com", "wenxiaobai.com", "pro.wenxiaobai.com"],
+    ['[class*="Answser_answer_content__"] .markdown-body', '[class*="TurnCard_answer_content__"]',
+     'chat-message-assistant chat-content-rich-text', 'chat-message-assistant ai-chat-block-message'],
+    ['[class*="Question_question_content_pre__"]', '[class*="AllPutQuestionPure_question_content_pre__"]',
+     'chat-message-user .chat-content-pure-text', 'chat-message-user'],
+    '[class*="Answser_answer_container__"], [class*="TurnCard_answer_container__"], chat-message-assistant',
+    { busySelector: '[aria-busy="true"], ai-loading, [class*="TurnCard_answer_loading_msg__"]' }),
+  conversationPlatform("nami", ["bot.n.cn"],
+    [".js-message-item .message-item-section .markdown-container"],
+    [".js-message-item .whitespace-pre-line.break-all:not(.message-item-section *)"],
+    ".message-item-section", {
+      responseRootSelectors: [".js-message-item", ".js-message-list"],
+      nearestUserOnly: true,
+      busySelector: ".markdown-container.typing",
+    }),
+  conversationPlatform("so_search", ["ai.so.com"],
+    [".ai-so-message-render__cont .aibox-markdown", ".ai-so-message-render__cont .x-markdown",
+     ".ai-so-message-render__cont"],
+    [".asd-w-chat-item.question"], ".ai-so-message-render"),
+  conversationPlatform("dola", ["www.dola.com", "dola.com", "www.cici.com", "cici.com",
+    "www.ciciai.com", "ciciai.com"],
+    ['[data-testid="message_text_content"][data-message-annotation-block-id]',
+     ".flow-markdown-body", '[data-testid="message_assistant"]'],
+    [".bg-g-send-msg-bubble-bg", '[data-testid="message_user"]'],
+    '[data-testid="message_assistant"], .flow-markdown-body, [data-message-annotation-block-id]'),
+  conversationPlatform("google_ai_studio", ["aistudio.google.com"],
+    ["ms-chat-turn .model-prompt-container", "ms-chat-turn .chat-turn-container.model"],
+    ["ms-chat-turn .user-prompt-container", "ms-chat-turn .chat-turn-container.user"],
+    "ms-chat-turn:has(.model-prompt-container, .chat-turn-container.model)", {
+      rejectSelectors: [...COMMON_CHAT_REJECT_SELECTORS, "ms-thought-chunk", "ms-thought-block", "button"],
+    }),
   {
     name: "gemini",
     hostMatches: ["gemini.google.com"],
     responseSelectors: ["message-content"],
     userMessageSelectors: [".query-text", ".user-query-text"],
     insertTarget: ".markdown.markdown-main-panel",
-    nativeLinkInsertTarget: ".markdown.markdown-main-panel",
     responseTurnSelector: "message-content",
     busySelector: "[aria-busy='true']",
   },
   {
     name: "chatgpt",
-    hostMatches: ["chatgpt.com"],
+    hostMatches: ["chatgpt.com", "chat.openai.com"],
     responseSelectors: [
+      '[data-conversation-transcript] > [data-message-role="assistant"] [data-assistant-markdown-root]',
       '[data-message-author-role="assistant"] .markdown',
       '[data-message-author-role="assistant"] .prose',
       '[data-message-author-role="assistant"] [data-message-id]',
@@ -118,6 +183,7 @@ const PLATFORMS = [
       ".agent-turn .prose",
     ],
     userMessageSelectors: [
+      '[data-conversation-transcript] > [data-message-role="user"] [data-user-message-copy]',
       '[data-message-author-role="user"] .whitespace-pre-wrap',
       '[data-message-author-role="user"] [data-message-id]',
       '[data-message-author-role="user"]',
@@ -125,11 +191,11 @@ const PLATFORMS = [
       'article[data-testid*="conversation-turn" i]:has([data-message-author-role="user"])',
       ".human-turn",
     ],
-    insertTarget: ".markdown",
-    nativeLinkInsertTarget: ".markdown, .prose",
+    insertTarget: ".markdown, [data-assistant-markdown-root]",
+    nativeLinkInsertTarget: ".markdown, .prose, [data-assistant-markdown-root]",
     responseRootSelectors: ["main"],
-    responseTurnSelector: '[data-message-author-role="assistant"], article[data-testid*="conversation-turn" i]:has([data-message-author-role="assistant"]), .agent-turn',
-    userTurnSelector: '[data-message-author-role="user"], article[data-testid*="conversation-turn" i]:has([data-message-author-role="user"]), .human-turn',
+    responseTurnSelector: '[data-message-author-role="assistant"], article[data-testid*="conversation-turn" i]:has([data-message-author-role="assistant"]), .agent-turn, [data-conversation-transcript] > [data-message-role="assistant"]',
+    userTurnSelector: '[data-message-author-role="user"], article[data-testid*="conversation-turn" i]:has([data-message-author-role="user"]), .human-turn, [data-conversation-transcript] > [data-message-role="user"]',
     rejectSelectors: [
       "header",
       "nav",
@@ -199,11 +265,13 @@ const PLATFORMS = [
     insertMode: "after-turn",
     preferInlineInsertTarget: true,
     insertBeforeTarget: ".list_items .v_list_row:not(:has([class*='justify-end'])) [class*='message-action-bar' i], .message-list-zLoNs1 .v_list_row:not(:has([class*='justify-end'])) [class*='message-action-bar' i]",
-    nativeLinkInsertBeforeTarget: ".list_items .v_list_row:not(:has([class*='justify-end'])) [class*='message-action-bar' i], .message-list-zLoNs1 .v_list_row:not(:has([class*='justify-end'])) [class*='message-action-bar' i]",
-    insertAfterTarget: ".list_items .v_list_row:not(:has([class*='justify-end'])) [class*='grid-cols'][class*='relative'][class*='grid'], .message-list-zLoNs1 .v_list_row:not(:has([class*='justify-end'])) [class*='grid-cols'][class*='relative'][class*='grid']",
-    nativeLinkInsertAfterTarget: ".list_items .v_list_row:not(:has([class*='justify-end'])) [class*='grid-cols'][class*='relative'][class*='grid'], .message-list-zLoNs1 .v_list_row:not(:has([class*='justify-end'])) [class*='grid-cols'][class*='relative'][class*='grid']",
+    insertAfterTarget: [
+      ".list_items .v_list_row:not(:has([class*='justify-end'])) [class*='grid-cols'][class*='relative'][class*='grid']",
+      ".message-list-zLoNs1 .v_list_row:not(:has([class*='justify-end'])) [class*='grid-cols'][class*='relative'][class*='grid']",
+      // The share bubble is a horizontal flex row nested in a vertical column.
+      "[class*='message-list-root'] .message-item:not(.justify-end) .flex-col > .flex-row.rounded-2xl:has(> .flex-col)",
+    ].join(", "),
     insertTarget: ".list_items .v_list_row:not(:has([class*='justify-end'])) [class*='message-content' i], .list_items .v_list_row:not(:has([class*='justify-end'])) [class*='markdown' i], .list_items .v_list_row:not(:has([class*='justify-end'])) [class*='prose' i], .list_items .v_list_row:not(:has([class*='justify-end'])) [class*='whitespace-pre-wrap'], .message-list-zLoNs1 .v_list_row:not(:has([class*='justify-end'])) [class*='message-content' i], .message-list-zLoNs1 .v_list_row:not(:has([class*='justify-end'])) [class*='markdown' i], .message-list-zLoNs1 .v_list_row:not(:has([class*='justify-end'])) [class*='prose' i], .message-list-zLoNs1 .v_list_row:not(:has([class*='justify-end'])) [class*='whitespace-pre-wrap'], [data-message-id]:not([class*='justify-end']) [class*='message-content' i], [data-message-id]:not([class*='justify-end']) [class*='markdown' i], [data-message-id]:not([class*='justify-end']) [class*='content' i], [data-testid='message_assistant'] [class*='content' i], .assistant-message-container [class*='content' i], .message-content-assistant",
-    nativeLinkInsertTarget: ".list_items .v_list_row:not(:has([class*='justify-end'])) [class*='message-content' i], .list_items .v_list_row:not(:has([class*='justify-end'])) [class*='markdown' i], .list_items .v_list_row:not(:has([class*='justify-end'])) [class*='prose' i], .list_items .v_list_row:not(:has([class*='justify-end'])) [class*='whitespace-pre-wrap'], .message-list-zLoNs1 .v_list_row:not(:has([class*='justify-end'])) [class*='message-content' i], .message-list-zLoNs1 .v_list_row:not(:has([class*='justify-end'])) [class*='markdown' i], .message-list-zLoNs1 .v_list_row:not(:has([class*='justify-end'])) [class*='prose' i], .message-list-zLoNs1 .v_list_row:not(:has([class*='justify-end'])) [class*='whitespace-pre-wrap'], [data-message-id]:not([class*='justify-end']) [class*='message-content' i], [data-message-id]:not([class*='justify-end']) [class*='markdown' i], [data-message-id]:not([class*='justify-end']) [class*='content' i], [data-testid='message_assistant'] [class*='content' i], .assistant-message-container [class*='content' i], .message-content-assistant",
     busySelector: "[class*='stop' i], [class*='loading' i], [class*='generating' i], [aria-busy='true']",
     rejectTextPatterns: [
       "下载豆包电脑版",
@@ -217,6 +285,8 @@ const PLATFORMS = [
       "qianwen.com",
       "chat.qwen.ai",
       "tongyi.aliyun.com",
+      "tongyi.com",
+      "www.tongyi.com",
     ],
     responseSelectors: [
       ".qwen-chat-message-assistant .response-message-content .qwen-markdown",
@@ -256,8 +326,11 @@ const PLATFORMS = [
   },
   {
     name: "yuanbao",
-    hostMatches: ["yuanbao.tencent.com"],
+    hostMatches: ["yuanbao.tencent.com", "yb.tencent.com"],
+    pathsByHost: { "yb.tencent.com": ["/s"] },
+    requireUserRole: true,
     responseSelectors: [
+      ".agent-chat__list__item--ai .hyc-component-reasoner > .hyc-component-reasoner__text .hyc-content-md-done .hyc-common-markdown-style",
       ".agent-chat__list__item--ai[data-conv-id] .hyc-content-md-done .hyc-common-markdown-style",
       ".agent-chat__list__item--ai[data-conv-id] .hyc-common-markdown-style",
       ".agent-chat__list__item--ai[data-conv-id] .agent-chat__speech-text",
@@ -333,8 +406,9 @@ const PLATFORMS = [
       ".agent-chat__reasoning",
       ".agent-chat__deep-think",
       ".agent-chat__deep-thinking",
-      ".hyc-component-reasoner",
-      ".hyc-component-reasoner__text",
+      // The final answer is a sibling of the thinking panel in a completed response.
+      ".hyc-component-reasoner:not(:has(> .hyc-component-reasoner__text .hyc-content-md-done))",
+      ".hyc-component-reasoner__text:not(:has(.hyc-content-md-done))",
       ".hyc-component-think",
       ".hyc-component-thinking",
       ".hyc-content-think",
@@ -354,8 +428,9 @@ const PLATFORMS = [
   },
   {
     name: "chatglm",
-    hostMatches: ["chatglm.cn", "chat.z.ai", "z.ai"],
+    hostMatches: ["chatglm.cn", "www.chatglm.cn", "chat.z.ai", "z.ai"],
     responseSelectors: [
+      '.chat-list__message-row[data-message-role="assistant"] .markdown-body',
       ".answer .answer-content-wrap:not(.text-advance-thinking-content)",
       ".answer .markdown-body:not(.dr_margin_botttom)",
       ".answer-content-wrap:not(.text-advance-thinking-content)",
@@ -364,6 +439,8 @@ const PLATFORMS = [
       ".message-assistant",
     ],
     userMessageSelectors: [
+      '.chat-list__message-row[data-message-role="user"] .chat-list__message-main',
+      '.chat-list__message-row[data-message-role="user"]',
       ".question-txt",
       ".question-text-style",
       "[id^='row-question-p-']",
@@ -385,7 +462,7 @@ const PLATFORMS = [
   },
   {
     name: "kimi",
-    hostMatches: ["kimi.moonshot.cn", "www.kimi.com", "kimi.com"],
+    hostMatches: ["kimi.moonshot.cn", "kimi.com", "www.kimi.com", "kimi.ai", "www.kimi.ai"],
     responseSelectors: [
       ".segment-assistant .segment-content-box .markdown",
       ".segment-assistant .segment-content-box .markdown-container",
@@ -406,6 +483,8 @@ const PLATFORMS = [
       '[class*="assistant"][class*="message"]',
     ],
     userMessageSelectors: [
+      ".segment-user .user-content, .segment-im .user-content",
+      ".segment-im .segment-content-box",
       ".segment-user .segment-content-box",
       ".segment-user .segment-content",
       ".segment-user",
@@ -423,9 +502,12 @@ const PLATFORMS = [
       "main",
     ],
     responseTurnSelector: ".segment-assistant, .chat-content-item-assistant, [data-testid='chat-message-assistant'], .message-assistant",
-    userTurnSelector: ".segment-user, .chat-content-item-user, [data-testid='chat-message-user'], .message-user",
-    insertTarget: ".segment-content-box, .segment-content, .report-markdown, [class*='markdown']",
-    nativeLinkInsertTarget: ".segment-content-box, .segment-content, .report-markdown, [class*='markdown']",
+    userTurnSelector: ".segment-user, .segment-im, .chat-content-item-user, [data-testid='chat-message-user'], .message-user",
+    nearestUserOnly: true,
+    requireUserRole: true,
+    waitForIdle: true,
+    busySelector: ".last-node, .segment-process-pending[aria-busy='true'], .segment-pending-loading, [data-process-phase='thinking'], [data-process-phase='tool'], [data-process-phase='answering']",
+    insertTarget: ".segment-content-box",
     rejectSelectors: [
       "header",
       "nav",
@@ -437,6 +519,10 @@ const PLATFORMS = [
       ".chat-input-editor-container",
       ".segment-assistant-actions",
       ".segment-user-actions",
+      "[data-process-thought]",
+      ".process-flow__header",
+      ".process-flow__status",
+      ".process-flow__entry-content[aria-hidden='true']",
       "[class*='actions' i]",
       "[class*='toolbar' i]",
     ],
@@ -489,8 +575,7 @@ const PLATFORMS = [
       '[class*="answer" i]',
     ].join(", "),
     insertTarget: ".ds-assistant-message-main-content, .ds-markdown, [class*='markdown' i], .prose",
-    nativeLinkInsertTarget: ".ds-assistant-message-main-content, .ds-markdown, [class*='markdown' i], .prose",
-    feedbackContentSource: "turn",
+    responseTextSource: "turn",
   },
   {
     name: "claude",
@@ -795,8 +880,9 @@ const PLATFORMS = [
   },
   {
     name: "wenxin",
-    hostMatches: ["yiyan.baidu.com", "chat.baidu.com"],
+    hostMatches: ["yiyan.baidu.com", "chat.baidu.com", "wenxin.baidu.com"],
     responseSelectors: [
+      ".cs-answer-container .marklang",
       '[class*="answer" i] [class*="markdown" i]',
       '[class*="bot" i] [class*="markdown" i]',
       '[class*="assistant" i] [class*="markdown" i]',
@@ -806,6 +892,8 @@ const PLATFORMS = [
       '[class*="answer" i]',
     ],
     userMessageSelectors: [
+      ".cs-question-pure-text",
+      ".cs-question-bubble",
       '[class*="question" i]',
       '[class*="user" i] [class*="content" i]',
       '[class*="human" i] [class*="content" i]',
@@ -817,12 +905,15 @@ const PLATFORMS = [
       '[class*="conversation" i]',
     ],
     responseTurnSelector: [
+      ".cs-answer-container",
       '[class*="answer" i][class*="item" i]',
       '[class*="bot" i][class*="message" i]',
       '[class*="assistant" i][class*="message" i]',
       ...COMMON_TURN_SELECTORS,
     ].join(", "),
-    insertTarget: "[class*='markdown' i], [class*='content' i]",
+    requireUserRole: true,
+    rejectSelectors: [...COMMON_CHAT_REJECT_SELECTORS, ".cs-question-closely-container", ".answer-feedback-wrapper"],
+    insertTarget: ".marklang, [class*='markdown' i], [class*='content' i]",
   },
   {
     name: "xinghuo",
@@ -859,8 +950,10 @@ const PLATFORMS = [
   },
   {
     name: "minimax",
-    hostMatches: ["chat.minimax.io", "agent.minimax.io", "www.hailuoai.com", "hailuoai.com"],
+    hostMatches: ["chat.minimax.io", "agent.minimax.io", "agent.minimax.cn", "agent.minimaxi.com", "www.hailuoai.com", "hailuoai.com"],
     responseSelectors: [
+      ".mavis-assistant-reading-row .desktop-text-markdown-body",
+      ".mavis-assistant-reading-row .desktop-text-chat-body",
       '[data-testid*="assistant" i]',
       '[class*="assistant" i] [class*="markdown" i]',
       '[class*="bot" i] [class*="markdown" i]',
@@ -868,6 +961,8 @@ const PLATFORMS = [
       ...COMMON_ASSISTANT_SELECTORS,
     ],
     userMessageSelectors: [
+      ".message-container-user-text",
+      ".mavis-user-message-bubble",
       '[data-testid*="user" i][data-testid*="message" i]',
       ...COMMON_USER_SELECTORS,
     ],
@@ -877,15 +972,19 @@ const PLATFORMS = [
       '[class*="conversation" i]',
     ],
     responseTurnSelector: [
+      ".mavis-assistant-reading-row",
       '[data-testid*="assistant" i]',
       ...COMMON_TURN_SELECTORS,
     ].join(", "),
-    insertTarget: ".prose, [class*='markdown' i], [class*='content' i]",
+    requireUserRole: true,
+    rejectSelectors: COMMON_CHAT_REJECT_SELECTORS,
+    insertTarget: ".desktop-text-markdown-body, .desktop-text-chat-body, .prose, [class*='markdown' i], [class*='content' i]",
   },
   {
     name: "tiangong",
-    hostMatches: ["www.tiangong.cn", "tiangong.cn"],
+    hostMatches: ["www.tiangong.cn", "tiangong.cn", "skywork.ai", "www.skywork.ai"],
     responseSelectors: [
+      '[data-ui="chat.message.assistant.markdown"]',
       '[class*="answer" i] [class*="markdown" i]',
       '[class*="assistant" i] [class*="markdown" i]',
       '[class*="ai" i] [class*="content" i]',
@@ -894,6 +993,7 @@ const PLATFORMS = [
       '[class*="answer" i]',
     ],
     userMessageSelectors: [
+      '[data-ui="chat.message.user.content"]',
       '[class*="question" i]',
       ...COMMON_USER_SELECTORS,
     ],
@@ -903,10 +1003,16 @@ const PLATFORMS = [
       '[class*="conversation" i]',
     ],
     responseTurnSelector: [
+      '[data-ui="chat.assistant-card"]',
       '[class*="answer" i]',
       ...COMMON_TURN_SELECTORS,
     ].join(", "),
-    insertTarget: "[class*='markdown' i], [class*='content' i]",
+    requireUserRole: true,
+    rejectSelectors: [...COMMON_CHAT_REJECT_SELECTORS, '[data-ui="chat.message.reasoning"]',
+      '[data-ui="chat.message.website-preview"]', '[data-chat-ui="chat.artifact-card"]'],
+    busySelector: '[data-status="streaming"], [data-status="running"], [aria-busy="true"]',
+    waitForIdle: true,
+    insertTarget: "[data-ui='chat.message.assistant.markdown'], [class*='markdown' i], [class*='content' i]",
   },
   {
     name: "metaso",
@@ -1006,7 +1112,6 @@ const PLATFORMS = [
       ...COMMON_USER_SELECTORS,
     ].join(", "),
     insertTarget: '[class*="whitespace-pre-wrap" i], [class*="text-body-alt" i], ' + COMMON_INLINE_INSERT_TARGET,
-    nativeLinkInsertTarget: '[class*="whitespace-pre-wrap" i], [class*="text-body-alt" i], ' + COMMON_INLINE_INSERT_TARGET,
     rejectSelectors: [
       ...COMMON_CHAT_REJECT_SELECTORS,
       "[data-testid='chat-composer-textbox']",
@@ -1055,7 +1160,6 @@ const PLATFORMS = [
       '[class*="human" i][class*="message" i]',
     ].join(", "),
     insertTarget: COMMON_INLINE_INSERT_TARGET,
-    nativeLinkInsertTarget: COMMON_INLINE_INSERT_TARGET,
     rejectSelectors: COMMON_CHAT_REJECT_SELECTORS,
   },
   {
@@ -1102,7 +1206,6 @@ const PLATFORMS = [
       ...COMMON_USER_SELECTORS,
     ].join(", "),
     insertTarget: '[aria-roledescription="slide"] .prose, [aria-roledescription="carousel"] [role="group"] .prose, [aria-roledescription="carousel"] .prose, ' + COMMON_INLINE_INSERT_TARGET,
-    nativeLinkInsertTarget: '[aria-roledescription="slide"] .prose, [aria-roledescription="carousel"] [role="group"] .prose, [aria-roledescription="carousel"] .prose, ' + COMMON_INLINE_INSERT_TARGET,
     rejectSelectors: COMMON_CHAT_REJECT_SELECTORS,
   },
   {
@@ -1145,7 +1248,6 @@ const PLATFORMS = [
       ...COMMON_USER_SELECTORS,
     ].join(", "),
     insertTarget: '.prose-chat, [class*="prose-chat" i], ' + COMMON_INLINE_INSERT_TARGET,
-    nativeLinkInsertTarget: '.prose-chat, [class*="prose-chat" i], ' + COMMON_INLINE_INSERT_TARGET,
     rejectSelectors: COMMON_CHAT_REJECT_SELECTORS,
   },
   {
@@ -1180,7 +1282,6 @@ const PLATFORMS = [
       ...COMMON_USER_SELECTORS,
     ].join(", "),
     insertTarget: COMMON_INLINE_INSERT_TARGET,
-    nativeLinkInsertTarget: COMMON_INLINE_INSERT_TARGET,
     rejectSelectors: COMMON_CHAT_REJECT_SELECTORS,
   },
   {
@@ -1215,7 +1316,6 @@ const PLATFORMS = [
       ...COMMON_USER_SELECTORS,
     ].join(", "),
     insertTarget: COMMON_INLINE_INSERT_TARGET,
-    nativeLinkInsertTarget: COMMON_INLINE_INSERT_TARGET,
     rejectSelectors: COMMON_CHAT_REJECT_SELECTORS,
   },
   {
@@ -1280,7 +1380,7 @@ const PLATFORMS = [
       ...COMMON_USER_SELECTORS,
     ].join(", "),
     insertTarget: ".to-user-message-inner-content, .to-user-container .message-text-content, " + COMMON_INLINE_INSERT_TARGET,
-    nativeLinkInsertTarget: ".to-user-message-inner-content, .to-user-container .message-text-content, " + COMMON_INLINE_INSERT_TARGET,
+    nativeLinkInsertTarget: ".to-user-message-inner-content, .to-user-container .message-text-content",
     rejectSelectors: [
       ...COMMON_CHAT_REJECT_SELECTORS,
       "[class*='source' i]",
@@ -1324,7 +1424,6 @@ const PLATFORMS = [
       ...COMMON_USER_SELECTORS,
     ].join(", "),
     insertTarget: COMMON_INLINE_INSERT_TARGET,
-    nativeLinkInsertTarget: COMMON_INLINE_INSERT_TARGET,
     rejectSelectors: COMMON_CHAT_REJECT_SELECTORS,
   },
   {
@@ -1368,7 +1467,6 @@ const PLATFORMS = [
       ...COMMON_USER_SELECTORS,
     ].join(", "),
     insertTarget: COMMON_INLINE_INSERT_TARGET,
-    nativeLinkInsertTarget: COMMON_INLINE_INSERT_TARGET,
     rejectSelectors: [
       ...COMMON_CHAT_REJECT_SELECTORS,
       "[class*='related' i]",
@@ -1417,7 +1515,6 @@ const PLATFORMS = [
       ...COMMON_USER_SELECTORS,
     ].join(", "),
     insertTarget: COMMON_INLINE_INSERT_TARGET,
-    nativeLinkInsertTarget: COMMON_INLINE_INSERT_TARGET,
     rejectSelectors: COMMON_CHAT_REJECT_SELECTORS,
   },
 ];

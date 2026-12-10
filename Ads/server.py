@@ -1,41 +1,49 @@
-import json
-import random
+import asyncio
+import logging
 import os
-from dotenv import load_dotenv
-from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse
-from pydantic import BaseModel
-from openai import OpenAI
+import sys
+from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
+from pathlib import Path
 
-app = FastAPI()
-load_dotenv()
+from dotenv import load_dotenv
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from openai import APIError, APITimeoutError, AsyncOpenAI
+from pydantic import BaseModel
+from starlette.concurrency import run_in_threadpool
+
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT.parent / "plugin-server"))
+from ad_selection import choose_product
+from commerce import install_commerce, tracked_ad
+from study_store import StudyStore, data_directory
+
+load_dotenv(ROOT / ".env")
+logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    async with AsyncExitStack() as stack:
+        async def client_for(key_name, base_url):
+            key = os.getenv(key_name, "").strip()
+            if not key:
+                return None
+            client = AsyncOpenAI(base_url=base_url, api_key=key, timeout=45, max_retries=0)
+            return await stack.enter_async_context(client)
+
+        app.state.chat_model = await client_for("ZHIPU_API_KEY", "https://open.bigmodel.cn/api/paas/v4")
+        app.state.ad_model = await client_for("MODELSCOPE_API_KEY", "https://api-inference.modelscope.cn/v1")
+        yield
+
+
+app = FastAPI(lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
-ZHIPU_API_KEY = os.getenv("ZHIPU_API_KEY", "")
-MODELSCOPE_API_KEY = os.getenv("MODELSCOPE_API_KEY", "")
-
-client_zhipu = OpenAI(
-    base_url="https://open.bigmodel.cn/api/paas/v4",
-    api_key=ZHIPU_API_KEY,
-)
-
-client_ms = OpenAI(
-    base_url="https://api-inference.modelscope.cn/v1",
-    api_key=MODELSCOPE_API_KEY,
-)
-
-with open("ads_database.json", "r", encoding="utf-8") as f:
-    ADS_DB = json.load(f)
-
-CATEGORIES = sorted(set(a["category"] for a in ADS_DB))
-TOP_CATEGORIES = sorted(set(c.split("-")[0] for c in CATEGORIES))
-CAT_BY_TOP = {}
-for c in CATEGORIES:
-    top = c.split("-")[0]
-    CAT_BY_TOP.setdefault(top, []).append(c)
-
+store = StudyStore(data_directory())
+install_commerce(app, store)
 STYLE_PROMPTS = {
     "formal": "你是一个专业、正式的AI助手。使用书面语，措辞严谨，语气礼貌但保持距离感。",
     "friendly": "你是一个热情友好的AI助手。语气亲切自然，像朋友聊天一样，适当使用口语化表达。",
@@ -55,89 +63,60 @@ class ChatResponse(BaseModel):
     style: str = ""
 
 
-def match_ad(conversation_text: str, user_msg: str) -> dict | None:
-    top_cats_str = "、".join(TOP_CATEGORIES)
-    intent_resp = client_ms.chat.completions.create(
-        model="deepseek-ai/DeepSeek-V3.2",
-        messages=[
-            {"role": "system", "content": f"你是意图分类器。根据用户对话内容，从以下大类中选择1-2个最相关的：{top_cats_str}\n只输出品类名称，逗号分隔，不要其他内容。"},
-            {"role": "user", "content": user_msg},
-        ],
-    )
-    top_picks = [t.strip() for t in intent_resp.choices[0].message.content.split(",") if t.strip() in TOP_CATEGORIES]
-
-    if not top_picks:
-        return random.choice(ADS_DB)
-
-    sub_cats = []
-    for tp in top_picks:
-        sub_cats.extend(CAT_BY_TOP.get(tp, []))
-
-    sub_cats_str = "、".join(sub_cats)
-    sub_resp = client_ms.chat.completions.create(
-        model="deepseek-ai/DeepSeek-V3.2",
-        messages=[
-            {"role": "system", "content": f"你是精准意图分类器。根据用户需求，从以下子品类中选择1个最相关的：{sub_cats_str}\n只输出一个品类名称，不要其他内容。"},
-            {"role": "user", "content": user_msg},
-        ],
-    )
-    sub_pick = sub_resp.choices[0].message.content.strip()
-
-    candidates = [a for a in ADS_DB if a["category"] == sub_pick]
-    if not candidates:
-        candidates = [a for a in ADS_DB if any(tp in a["category"] for tp in top_picks)]
-    if not candidates:
-        candidates = ADS_DB
-
-    chosen = random.choice(candidates)
-    return {k: v for k, v in chosen.items() if k != "keywords"}
+async def complete(client, model, messages):
+    result = await client.chat.completions.create(model=model, messages=messages)
+    content = result.choices[0].message.content if result.choices else None
+    if not isinstance(content, str) or not content.strip():
+        raise ValueError("empty model reply")
+    return content
 
 
 @app.post("/api/chat", response_model=ChatResponse)
-async def chat(req: ChatRequest):
+async def chat(req: ChatRequest, request: Request):
+    chat_model = request.app.state.chat_model
+    if chat_model is None:
+        raise HTTPException(503, "对话服务尚未配置模型密钥，请联系管理员。")
+    if not req.messages or not isinstance(req.messages[-1].get("content"), str):
+        raise HTTPException(422, "请发送一条文字消息。")
+
     style = req.style if req.style in STYLE_PROMPTS else "friendly"
-    system_msg = STYLE_PROMPTS[style]
+    messages = [{"role": "system", "content": STYLE_PROMPTS[style]}, *req.messages]
+    try:
+        reply = await complete(chat_model, "glm-4.7-flash", messages)
+    except APITimeoutError:
+        raise HTTPException(504, "模型回复超时，请重试。") from None
+    except (APIError, ValueError):
+        raise HTTPException(502, "模型服务暂时无法回复，请稍后重试。") from None
 
-    messages = [{"role": "system", "content": system_msg}] + req.messages
-
-    response = client_zhipu.chat.completions.create(
-        model="glm-4.7-flash",
-        messages=messages,
-    )
-    reply = response.choices[0].message.content
-
-    conversation_text = " ".join(m.get("content", "") for m in req.messages) + " " + reply
-    user_msg = req.messages[-1].get("content", "") if req.messages else ""
-    ad = match_ad(conversation_text, user_msg)
-
-    if ad:
-        user_need = req.messages[-1].get("content", "") if req.messages else ""
-        ad_copy = client_zhipu.chat.completions.create(
-            model="glm-4.7-flash",
-            messages=[{"role": "system", "content": "你是广告文案撰写专家。根据用户需求和商品方向，生成一个吸引人的广告标题和副标题。只输出JSON格式：{\"title\":\"...\",\"description\":\"...\"}。标题不超过15字，副标题不超过30字。不要输出其他内容。"}, {"role": "user", "content": f"用户需求：{user_need}\n商品方向：{ad['category']}"}],
-        )
-        try:
-            import re
-            raw = ad_copy.choices[0].message.content
-            match = re.search(r'\{[^}]+\}', raw)
-            if match:
-                copy = json.loads(match.group())
-                ad["title"] = copy.get("title", ad["title"])
-                ad["description"] = copy.get("description", ad["description"])
-        except Exception:
-            pass
-
+    ad = None
+    try:
+        ad_model = request.app.state.ad_model
+        provider = (ad_model, "deepseek-ai/DeepSeek-V3.2") if ad_model is not None else None
+        product = await asyncio.wait_for(choose_product(
+            req.messages[-1]["content"], model_session=lambda: nullcontext(provider), budget=12,
+        ), timeout=12)
+        if product:
+            ad = await run_in_threadpool(tracked_ad, store, request, product["id"], {
+                "platform": "ADS Demo", "ad_style": "card", "url": str(request.url_for("index")),
+            })
+    except Exception as exc:
+        # Ads are optional. A provider or store failure must not discard the chat turn.
+        logger.warning("Ad matching unavailable (%s), returning the chat reply", type(exc).__name__)
     return ChatResponse(reply=reply, ad=ad, style=style)
 
 
 @app.get("/")
 async def index():
-    return FileResponse("static/index.html")
+    return FileResponse(ROOT / "static/index.html")
 
 
-app.mount("/static", StaticFiles(directory="static"), name="static")
+@app.get("/static/viewability.js", include_in_schema=False)
+def viewability_script():
+    return FileResponse(ROOT.parent / "plugin" / "viewability.js", media_type="text/javascript")
+
+
+app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
 
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run(app, host="0.0.0.0", port=8000)
-

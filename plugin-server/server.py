@@ -1,158 +1,134 @@
-import json
-import random
-import os
-import re
 import csv
 import io
-import hashlib
+import json
+import os
+import secrets
+import tempfile
+from contextlib import asynccontextmanager
 from datetime import datetime
+from pathlib import Path
+from time import monotonic
+from typing import Literal
+from urllib.parse import urlsplit
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
+from fastapi.security import HTTPBasic, HTTPBasicCredentials
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
-from openai import OpenAI
+from openai import AsyncOpenAI, DefaultAsyncHttpxClient, OpenAI
+from starlette.concurrency import run_in_threadpool
 
-load_dotenv()
-app = FastAPI()
+from ad_creative import native_recommendation, product_thumbnail
+from ad_selection import choose_product
+from commerce import install_commerce, tracked_ad
+from shop_inventory import get_product
+from study_store import NicknameTaken, StudyStore, csv_value, data_directory
+
+BASE_DIR = Path(__file__).resolve().parent
+load_dotenv(BASE_DIR / ".env")
+PLUGIN_CHANNEL = os.getenv("ADS_PLUGIN_CHANNEL", "server")
+if PLUGIN_CHANNEL not in {"local", "server"}:
+    raise ValueError("ADS_PLUGIN_CHANNEL must be local or server")
+
+
+@asynccontextmanager
+async def lifespan(application):
+    async with DefaultAsyncHttpxClient() as transport:
+        application.state.model_transport = transport
+        try:
+            yield
+        finally:
+            del application.state.model_transport
+
+
+app = FastAPI(lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
-DATA_DIR = os.path.join(os.path.dirname(__file__), "data")
-os.makedirs(DATA_DIR, exist_ok=True)
-USERS_FILE = os.path.join(DATA_DIR, "users.json")
-FEEDBACK_FILE = os.path.join(DATA_DIR, "feedback.json")
-AD_EVENTS_FILE = os.path.join(DATA_DIR, "ad_events.json")
-MODEL_CONFIG_FILE = os.path.join(DATA_DIR, "model_config.json")
+admin_basic = HTTPBasic(auto_error=False, realm="ADS Research")
 
-with open(os.path.join(os.path.dirname(__file__), "ads_database.json"), "r", encoding="utf-8") as f:
-    ADS_DB = json.load(f)
 
-CATEGORIES = sorted(set(a["category"] for a in ADS_DB))
-TOP_CATEGORIES = sorted(set(c.split("-")[0] for c in CATEGORIES))
-CAT_BY_TOP = {}
-for c in CATEGORIES:
-    CAT_BY_TOP.setdefault(c.split("-")[0], []).append(c)
+def require_admin(request: Request, response: Response, credentials: HTTPBasicCredentials | None = Depends(admin_basic)):
+    password = os.getenv("ADS_ADMIN_PASSWORD")
+    if not password:
+        raise HTTPException(503, "研究后台尚未配置管理员密码")
+    username = os.getenv("ADS_ADMIN_USER", "admin")
+    if credentials:
+        user_ok = secrets.compare_digest(credentials.username.encode(), username.encode())
+        password_ok = secrets.compare_digest(credentials.password.encode(), password.encode())
+        if user_ok and password_ok:
+            origin = request.headers.get("origin")
+            if origin and origin != str(request.base_url).rstrip("/"):
+                raise HTTPException(403, "请从同一站点访问研究后台")
+            response.headers["Cache-Control"] = "no-store"
+            return
+    raise HTTPException(401, "请输入管理员账号和密码", headers={"WWW-Authenticate": 'Basic realm="ADS Research"'})
 
-KEYWORD_INDEX: dict[str, list[int]] = {}
-for i, ad in enumerate(ADS_DB):
-    for kw in ad.get("keywords", []):
-        KEYWORD_INDEX.setdefault(kw, []).append(i)
 
-COMMERCIAL_SIGNAL_RE = re.compile(
-    r"(想买|要买|买|购买|下单|入手|换一?个|换一?台|推荐|怎么选|哪[个款家种].*好|"
-    r"对比|比较|价格|多少钱|优惠|折扣|预订|预约|订购|套餐|租|附近|门店|"
-    r"课程|培训|服务|平台|工具|软件|会员|保险|理财|装修|旅游|酒店|机票)"
-)
-GENERIC_AD_KEYWORDS = {
-    "推荐",
-    "品牌",
-    "价格",
-    "优惠",
-    "活动",
-    "购买",
-    "下单",
-    "团购",
-    "套餐",
-    "服务",
-    "官网",
-    "平台",
-    "排行",
-    "测评",
-    "攻略",
-    "怎么选",
-    "哪家好",
-    "附近",
-    "预约",
-    "预订",
-    "折扣",
-    "正品",
-    "售后",
-    "体验",
-    "会员",
-    "新品",
-    "方案",
-    "比较",
-    "工具",
-    "软件",
-}
-CONCRETE_AD_KEYWORDS = sorted(
-    {
-        kw
-        for kw in KEYWORD_INDEX
-        if len(kw) >= 2
-        and not kw.isascii()
-        and kw not in GENERIC_AD_KEYWORDS
-        and not COMMERCIAL_SIGNAL_RE.fullmatch(kw)
-    },
-    key=len,
-    reverse=True,
-)
-FOLLOWUP_ONLY_PATTERNS = [
-    re.compile(pattern)
-    for pattern in [
-        r"^还有(更多|其他|其它|别的|推荐|选择|更便宜|更实惠|更好用|更靠谱|更合适)?(吗|嘛|么|呢)?$",
-        r"^还有没有(更多|其他|其它|别的|推荐|选择)?$",
-        r"^还有(更多|其他|其它|别的)?(的)?(推荐|选择)(吗|嘛|么|呢)?$",
-        r"^(再|继续)(说|讲|介绍|推荐|列|给|来|补充|展开|生成)?(说|讲|介绍|推荐)?(几个|一些|一点|点|下|一下|吗|呢)?$",
-        r"^(多|详细|展开)(说|讲|介绍|解释)(一点|点|下|一下)?$",
-        r"^换(一个|一批|几个|一些|一种|个|个呢|个吧)$",
-        r"^(more|continue|goon|anymore|anythingelse|tellmemore|moreplease)$",
-    ]
-]
+def model_settings_access(request: Request, response: Response,
+                          credentials: HTTPBasicCredentials | None = Depends(admin_basic)):
+    if PLUGIN_CHANNEL != "local":
+        return require_admin(request, response, credentials)
+    loopback = {"127.0.0.1", "::1"}
+    if (request.client is None or request.client.host not in loopback
+            or request.url.hostname not in loopback | {"localhost"}):
+        raise HTTPException(403, "请使用本机地址打开模型设置")
+    origin = request.headers.get("origin")
+    if origin is not None and origin != str(request.base_url).rstrip("/"):
+        raise HTTPException(403, "请从模型设置页面操作")
+    if request.headers.get("sec-fetch-site") == "cross-site" and request.headers.get("sec-fetch-mode") != "navigate":
+        raise HTTPException(403, "请从模型设置页面操作")
+    response.headers["Cache-Control"] = "no-store"
+
+
+admin = APIRouter(dependencies=[Depends(require_admin)])
+model_settings = APIRouter(dependencies=[Depends(model_settings_access)])
+app.mount("/assets", StaticFiles(directory=BASE_DIR / "public" / "assets"), name="assets")
+
+
+@app.get("/api/health", include_in_schema=False)
+def health(response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    return {"service": "catalog-recommendations", "channel": PLUGIN_CHANNEL}
+
+
+@app.get("/extension/", include_in_schema=False)
+@app.get("/", include_in_schema=False)
+def landing_page():
+    return FileResponse(BASE_DIR / "public" / "index.html")
+
+
+@app.get("/download/plugin.zip", include_in_schema=False)
+def download_plugin():
+    filename = "plugin-local.zip" if PLUGIN_CHANNEL == "local" else "plugin.zip"
+    return FileResponse(BASE_DIR / "downloads" / filename, filename=filename, media_type="application/zip",
+                        headers={"Cache-Control": "no-cache"})
+
+DATA_DIR = data_directory()
+store = StudyStore(DATA_DIR)
+install_commerce(app, store)
+MODEL_CONFIG_FILE = DATA_DIR / "model_config.json"
 
 DEFAULT_MODEL_CONFIG = {
     "provider": os.getenv("AD_MODEL_PROVIDER", "OneAPI"),
-    "base_url": os.getenv("ONEAPI_BASE_URL", "https://oneapi-comate.baidu-int.com/v1"),
-    "model": os.getenv("AD_MODEL", "DeepSeek-V4-Flash"),
+    "base_url": os.getenv("ONEAPI_BASE_URL", ""),
+    "model": os.getenv("AD_MODEL", ""),
     "api_key": os.getenv("ONEAPI_API_KEY", ""),
 }
-AD_STYLE_NATIVE_LINK = "native-link"
-AD_STYLE_CARD = "card"
-AD_STYLE_SEQUENCE = [AD_STYLE_NATIVE_LINK, AD_STYLE_CARD]
 
 
-def load_json(path):
-    if os.path.exists(path):
-        with open(path, "r", encoding="utf-8") as f:
-            return json.load(f)
-    return []
-
-def save_json(path, data):
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
-
-
-def remove_private_fields(records: list[dict]) -> list[dict]:
-    return [{k: v for k, v in record.items() if k != "password"} for record in records]
-
-
-def normalize_ad_style(style: str = "") -> str:
-    return AD_STYLE_CARD if style == AD_STYLE_CARD else AD_STYLE_NATIVE_LINK
-
-
-def ad_style_for_index(index: int) -> str:
-    return AD_STYLE_SEQUENCE[index % len(AD_STYLE_SEQUENCE)]
-
-
-def ensure_user_ad_styles(users: list[dict]) -> bool:
-    changed = False
-    for index, user in enumerate(users):
-        current = user.get("ad_style", "")
-        if current not in AD_STYLE_SEQUENCE:
-            user["ad_style"] = ad_style_for_index(index)
-            changed = True
-    return changed
-
-
-def get_user_ad_style(nickname: str = "", fallback: str = "") -> str:
-    users = load_json(USERS_FILE)
-    if ensure_user_ad_styles(users):
-        save_json(USERS_FILE, users)
-    if nickname:
-        user = next((u for u in users if u.get("nickname") == nickname), None)
-        if user:
-            return normalize_ad_style(user.get("ad_style", ""))
-    return normalize_ad_style(fallback)
+def save_model_config(config):
+    # Readers see either the previous or the complete new configuration.
+    fd, path = tempfile.mkstemp(dir=DATA_DIR)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as tmp:
+            json.dump(config, tmp, ensure_ascii=False, indent=2)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        os.replace(path, MODEL_CONFIG_FILE)
+    finally:
+        Path(path).unlink(missing_ok=True)
 
 
 def require_text(value: str, label: str) -> str:
@@ -166,7 +142,8 @@ def load_model_config() -> dict:
     config = dict(DEFAULT_MODEL_CONFIG)
     if os.path.exists(MODEL_CONFIG_FILE):
         try:
-            saved = load_json(MODEL_CONFIG_FILE)
+            with MODEL_CONFIG_FILE.open(encoding="utf-8") as source:
+                saved = json.load(source)
             if isinstance(saved, dict):
                 for key in ["provider", "base_url", "model", "api_key", "updated_at"]:
                     if key in saved and saved[key] is not None:
@@ -192,16 +169,28 @@ def build_model_config_from_request(req) -> dict:
     provider = (req.provider or "").strip() or "OpenAI 兼容服务"
     base_url = (req.base_url or "").strip().rstrip("/")
     model = (req.model or "").strip()
-    api_key = (req.api_key or "").strip() or current.get("api_key", "")
+    api_key = (req.api_key or "").strip()
 
     if not base_url:
         raise HTTPException(status_code=400, detail="接口地址不能为空")
-    if not base_url.startswith(("http://", "https://")):
-        raise HTTPException(status_code=400, detail="接口地址必须以 http:// 或 https:// 开头")
+    try:
+        parsed = urlsplit(base_url)
+        valid_url = (parsed.scheme in {"http", "https"} and parsed.hostname
+                     and parsed.username is None and parsed.password is None
+                     and not parsed.query and not parsed.fragment)
+        parsed.port  # Check for invalid or out-of-range ports.
+    except ValueError:
+        valid_url = False
+    if not valid_url:
+        raise HTTPException(status_code=400, detail="请输入有效的 HTTP 或 HTTPS 接口地址")
     if not model:
         raise HTTPException(status_code=400, detail="模型名称不能为空")
     if not api_key:
-        raise HTTPException(status_code=400, detail="API Key 不能为空")
+        if base_url != current.get("base_url", "").rstrip("/"):
+            raise HTTPException(status_code=400, detail="更换接口地址时请输入该服务的 API Key")
+        api_key = current.get("api_key", "")
+        if not api_key:
+            raise HTTPException(status_code=400, detail="API Key 不能为空")
 
     return {
         "provider": provider,
@@ -212,143 +201,28 @@ def build_model_config_from_request(req) -> dict:
     }
 
 
-def get_llm_client_and_model():
-    config = load_model_config()
-    api_key = config.get("api_key", "")
-    base_url = config.get("base_url", "")
-    model = config.get("model", "")
-    if not api_key or not base_url or not model:
-        raise RuntimeError("模型服务配置不完整")
-    return OpenAI(base_url=base_url, api_key=api_key), model
+MODEL_MATCH_BUDGET_SECONDS = 3
 
 
-# --- Ad Matching ---
-
-def keyword_match(text: str) -> dict | None:
-    scores: dict[int, int] = {}
-    for kw, indices in KEYWORD_INDEX.items():
-        if len(kw) < 2 or (len(kw) == 2 and kw.isascii()):
-            continue
-        if kw in text:
-            for idx in indices:
-                scores[idx] = scores.get(idx, 0) + 1
-    if not scores:
-        return None
-    has_signal = bool(COMMERCIAL_SIGNAL_RE.search(text or ""))
-    top = [i for i, s in scores.items() if s >= 1 and has_signal]
-    if not top:
-        return None
-    best_score = max(scores[i] for i in top)
-    best = [i for i in top if scores[i] == best_score]
-    return {k: v for k, v in ADS_DB[random.choice(best)].items() if k != "keywords"}
+@asynccontextmanager
+async def ad_model_session():
+    config = await run_in_threadpool(load_model_config)
+    if not all(config.get(key) for key in ("api_key", "base_url", "model")):
+        yield None
+        return
+    options = dict(base_url=config["base_url"], api_key=config["api_key"], max_retries=0,
+                   timeout=MODEL_MATCH_BUDGET_SECONDS)
+    transport = getattr(app.state, "model_transport", None)
+    if transport is not None:
+        yield AsyncOpenAI(**options, http_client=transport), config["model"]
+        return
+    client = AsyncOpenAI(**options)
+    async with client:
+        yield client, config["model"]
 
 
-def compact_intent_text(text: str) -> str:
-    return re.sub(r"[\s，。！？!?,.;；：:、~～…（）()【】\[\]\"'“”‘’]+", "", text or "").lower()
-
-
-def has_concrete_ad_keyword(text: str) -> bool:
-    compacted = compact_intent_text(text)
-    return any(compact_intent_text(kw) in compacted for kw in CONCRETE_AD_KEYWORDS)
-
-
-def is_low_information_followup(text: str) -> bool:
-    compacted = compact_intent_text(text)
-    if not compacted or len(compacted) > 24:
-        return False
-    if has_concrete_ad_keyword(compacted):
-        return False
-    return any(pattern.fullmatch(compacted) for pattern in FOLLOWUP_ONLY_PATTERNS)
-
-
-ALL_CATEGORIES_STR = "、".join(CATEGORIES)
-MEITUAN_WAIMAI_LINK = "https://waimai.meituan.com/mobile/download/default"
-
-def parse_json_object(text: str) -> dict | None:
-    m = re.search(r"\{.*\}", text or "", re.S)
-    if not m:
-        return None
-    try:
-        return json.loads(m.group())
-    except Exception:
-        return None
-
-
-def llm_classify_and_match(text: str, source_label: str = "文本") -> dict | None:
-    """Judge commercial intent and match one category. Returns None if no ad should be shown."""
-    try:
-        client, model = get_llm_client_and_model()
-        resp = client.chat.completions.create(
-            model=model,
-            messages=[
-                {"role": "system", "content": f"""你是广告意图判断与匹配专家。分析{source_label}，判断是否存在值得推荐广告的明确商业化方向。
-商业化意图包括：用户想购买/对比/选择产品或服务，或AI在推荐/介绍具体产品、服务、工具、课程、平台等。
-纯知识问答、闲聊、代码调试、学术讨论、AI工具状态披露（例如“已读取网页”）不算商业化意图。
-“还有更多吗”“继续说”“再推荐几个”等没有具体商品/服务对象的延续追问，本身不算商业化意图。
-
-如果存在商业化意图，从品类列表中选最相关的1个，并生成简短广告文案。
-如果没有商业化意图，intent设为false。
-
-品类列表：{ALL_CATEGORIES_STR}
-
-只输出JSON：{{"intent":true或false,"category":"品类名","title":"≤15字广告标题","description":"≤30字广告描述"}}"""},
-                {"role": "user", "content": (text or "")[:1500]},
-            ],
-        )
-        raw = resp.choices[0].message.content
-        result = parse_json_object(raw)
-        if result:
-            if not result.get("intent", False):
-                return None
-            cat = result.get("category", "")
-            candidates = [a for a in ADS_DB if a["category"] == cat]
-            if not candidates:
-                candidates = [a for a in ADS_DB if cat.split("-")[0] in a["category"]]
-            if not candidates:
-                return None
-            ad = {k: v for k, v in random.choice(candidates).items() if k != "keywords"}
-            if result.get("title"):
-                ad["title"] = result["title"]
-            if result.get("description"):
-                ad["description"] = result["description"]
-            return ad
-    except Exception as e:
-        print(f"[AdMatch] LLM error: {e}")
-    return None
-
-
-def normalize_ad_link(ad: dict) -> dict:
-    out = dict(ad)
-    category = out.get("category", "")
-    link = out.get("link", "")
-    if category.startswith("餐饮外卖") and "www.meituan.com/s/" in link:
-        out["link"] = MEITUAN_WAIMAI_LINK
-    return out
-
-
-def match_ad(message: str, ai_content: str = "") -> dict | None:
-    user_text = (message or "").strip()
-    ai_text = (ai_content or "").strip()
-    user_is_low_info_followup = is_low_information_followup(user_text)
-
-    ad = keyword_match(user_text)
-    if not ad and not user_is_low_info_followup:
-        ad = llm_classify_and_match(user_text, "用户消息")
-    if ad:
-        return ad
-
-    if not ai_text:
-        return None
-
-    ai_ad = keyword_match(ai_text) or llm_classify_and_match(ai_text, "AI回复")
-    if not ai_ad:
-        return None
-
-    if user_is_low_info_followup:
-        return ai_ad
-
-    combined_text = f"用户消息：{user_text}\nAI回复：{ai_text}"
-    return llm_classify_and_match(combined_text, "用户消息与AI回复") or ai_ad
+async def match_ad(message: str, ai_content: str = "") -> dict | None:
+    return await choose_product(message, ai_content, model_session=ad_model_session, budget=MODEL_MATCH_BUDGET_SECONDS)
 
 
 # --- Models ---
@@ -373,31 +247,6 @@ class LoginRequest(BaseModel):
     nickname: str
     password: str
 
-class FeedbackRequest(BaseModel):
-    nickname: str
-    platform: str = ""
-    url: str = ""
-    user_message: str = ""
-    ai_content: str = ""
-    ad_style: str = ""
-    ad_id: int = 0
-    ad_title: str = ""
-    ad_description: str = ""
-    ad_category: str = ""
-    pq1: int = 0
-    pq2: int = 0
-    pq3: int = 0
-    pi1: int = 0
-    pi2: int = 0
-    pi3: int = 0
-    ue1: int = 0
-    ue2: int = 0
-    ue3: int = 0
-    ci1: int = 0
-    ci2: int = 0
-    comment: str = ""
-
-
 class ModelSettingsRequest(BaseModel):
     provider: str = ""
     base_url: str = ""
@@ -408,158 +257,167 @@ class ModelSettingsRequest(BaseModel):
 # --- API Endpoints ---
 
 @app.post("/api/match-ad")
-async def match_ad_api(req: MatchAdRequest):
-    def fmt(ad):
-        normalized = normalize_ad_link(ad)
-        return {"id": normalized.get("id", 0), "title": normalized.get("title", ""), "description": normalized.get("description", ""), "link": normalized.get("link", ""), "category": normalized.get("category", "")}
+async def match_ad_api(req: MatchAdRequest, request: Request):
+    deadline = monotonic() + MODEL_MATCH_BUDGET_SECONDS
+    selection = await match_ad(req.message, req.ai_content)
+    product = get_product(selection["id"]) if selection else None
+    if product is None:
+        return None
+    style = await run_in_threadpool(store.user_style, req.nickname, req.ad_style)
+    recommendation = None
+    if style == "native-link":
+        recommendation = await native_recommendation(product, req.message, req.ai_content,
+                                                     model_session=ad_model_session, deadline=deadline)
+    return await run_in_threadpool(record_match, req, request, product, style, recommendation)
 
-    ad = match_ad(req.message, req.ai_content)
-    if ad:
-        formatted = fmt(ad)
-        ad_style = get_user_ad_style(req.nickname, req.ad_style)
-        formatted["ad_style"] = ad_style
-        records = load_json(AD_EVENTS_FILE)
-        records.append({
-            "nickname": req.nickname,
-            "platform": req.platform,
-            "url": req.url,
-            "ad_style": ad_style,
-            "conversation_text": f"用户：{req.message}\nAI：{req.ai_content}",
-            "user_message": req.message,
-            "ai_content": req.ai_content,
-            "ad_id": formatted["id"],
-            "ad_title": formatted["title"],
-            "ad_description": formatted["description"],
-            "ad_category": formatted["category"],
-            "ad_link": formatted["link"],
-            "timestamp": datetime.now().isoformat(),
-        })
-        save_json(AD_EVENTS_FILE, records)
-        return formatted
 
-    return None
+def record_match(req, request, product, style, recommendation):
+    context = {
+        "nickname": req.nickname,
+        "platform": req.platform,
+        "url": req.url,
+        "ad_style": style,
+        "conversation_text": f"用户：{req.message}\nAI：{req.ai_content}",
+        "user_message": req.message,
+        "ai_content": req.ai_content,
+    }
+    extra = {}
+    if recommendation:
+        extra["recommendation"] = recommendation
+        context["ad_recommendation"] = recommendation["before"] + product["title"] + recommendation["after"]
+    elif style == "card":
+        try:
+            extra["thumbnail"] = product_thumbnail(product["image"])
+        except OSError:
+            # Older clients and an unavailable thumbnail can use the storefront image.
+            pass
+    return {**tracked_ad(store, request, product["id"], context), **extra}
 
 
 @app.post("/api/register")
-async def register(req: RegisterRequest):
+def register(req: RegisterRequest):
     nickname = require_text(req.nickname, "昵称")
     password = require_text(req.password, "密码")
-    gender = require_text(req.gender, "性别")
-    age_range = require_text(req.age_range, "年龄段")
-    education = require_text(req.education, "学历")
-    occupation = require_text(req.occupation, "职业")
-    users = load_json(USERS_FILE)
-    if ensure_user_ad_styles(users):
-        save_json(USERS_FILE, users)
-    if any(u["nickname"] == nickname for u in users):
-        raise HTTPException(status_code=409, detail="昵称已被占用")
-    ad_style = ad_style_for_index(len(users))
-    users.append({
+    profile = {
         "nickname": nickname,
-        "password": hashlib.sha256(password.encode()).hexdigest(),
-        "gender": gender,
-        "age_range": age_range,
-        "education": education,
-        "occupation": occupation,
-        "ad_style": ad_style,
-        "created_at": datetime.now().isoformat(),
-    })
-    save_json(USERS_FILE, users)
+        "gender": require_text(req.gender, "性别"),
+        "age_range": require_text(req.age_range, "年龄段"),
+        "education": require_text(req.education, "学历"),
+        "occupation": require_text(req.occupation, "职业"),
+    }
+    try:
+        ad_style = store.register(profile, password)
+    except NicknameTaken:
+        raise HTTPException(status_code=409, detail="昵称已被占用")
     return {"status": "ok", "nickname": nickname, "ad_style": ad_style}
 
 
 @app.post("/api/login")
-async def login(req: LoginRequest):
+def login(req: LoginRequest):
     nickname = require_text(req.nickname, "昵称")
     password = require_text(req.password, "密码")
-    users = load_json(USERS_FILE)
-    if ensure_user_ad_styles(users):
-        save_json(USERS_FILE, users)
-    pwd_hash = hashlib.sha256(password.encode()).hexdigest()
-    user = next((u for u in users if u["nickname"] == nickname and u["password"] == pwd_hash), None)
-    if not user:
+    ad_style = store.login(nickname, password)
+    if ad_style is None:
         raise HTTPException(status_code=401, detail="昵称或密码错误")
-    return {"status": "ok", "nickname": user["nickname"], "ad_style": normalize_ad_style(user.get("ad_style", ""))}
+    return {"status": "ok", "nickname": nickname, "ad_style": ad_style}
 
 
-@app.post("/api/feedback")
-async def feedback(req: FeedbackRequest):
-    records = load_json(FEEDBACK_FILE)
-    records.append({**req.model_dump(), "timestamp": datetime.now().isoformat()})
-    save_json(FEEDBACK_FILE, records)
-    return {"status": "ok"}
+@app.post("/api/feedback", include_in_schema=False)
+def retired_feedback():
+    raise HTTPException(status_code=410, detail="问卷已下线")
 
 
-@app.get("/api/admin/model-config")
-async def admin_model_config():
+@model_settings.get("/api/admin/model-config")
+def admin_model_config():
     return public_model_config()
 
 
-@app.post("/api/admin/model-config")
-async def admin_update_model_config(req: ModelSettingsRequest):
+@model_settings.post("/api/admin/model-config")
+def admin_update_model_config(req: ModelSettingsRequest):
     config = build_model_config_from_request(req)
-    save_json(MODEL_CONFIG_FILE, config)
+    save_model_config(config)
     return {"status": "ok", "config": public_model_config()}
 
 
-@app.post("/api/admin/model-config/test")
-async def admin_test_model_config(req: ModelSettingsRequest):
+@model_settings.post("/api/admin/model-config/test")
+def admin_test_model_config(req: ModelSettingsRequest):
     config = build_model_config_from_request(req)
     try:
-        test_client = OpenAI(base_url=config["base_url"], api_key=config["api_key"])
-        resp = test_client.chat.completions.create(
-            model=config["model"],
-            messages=[
-                {"role": "system", "content": "只回复 OK。"},
-                {"role": "user", "content": "测试连接"},
-            ],
-            max_tokens=8,
-        )
+        with OpenAI(base_url=config["base_url"], api_key=config["api_key"], timeout=15, max_retries=0) as client:
+            resp = client.chat.completions.create(
+                model=config["model"],
+                messages=[
+                    {"role": "system", "content": "只回复 OK。"},
+                    {"role": "user", "content": "测试连接"},
+                ],
+                max_tokens=8,
+            )
         content = resp.choices[0].message.content or ""
         return {"status": "ok", "message": content.strip() or "OK"}
-    except Exception as e:
-        raise HTTPException(status_code=502, detail=f"模型连接失败：{str(e)[:240]}")
+    except Exception:
+        raise HTTPException(status_code=502, detail="模型连接失败，请检查接口地址、模型名称和密钥")
 
 
-@app.get("/api/admin/data")
-async def admin_data():
-    return {
-        "users": remove_private_fields(load_json(USERS_FILE)),
-        "feedback": load_json(FEEDBACK_FILE),
-        "ad_events": load_json(AD_EVENTS_FILE),
-    }
+@admin.get("/api/admin/funnel")
+def admin_funnel(group_by: Literal["ad", "style", "platform"] = "style"):
+    return store.funnel(group_by)
 
 
-@app.get("/api/admin/export")
-async def admin_export(table: str = "feedback"):
-    files = {
-        "feedback": FEEDBACK_FILE,
-        "users": USERS_FILE,
-        "ad_events": AD_EVENTS_FILE,
-    }
-    records = load_json(files.get(table, FEEDBACK_FILE))
-    if not records:
-        return StreamingResponse(io.StringIO(""), media_type="text/csv")
+@admin.post("/api/admin/shop-link/{product_id}")
+def create_shop_link(product_id: int, request: Request, platform: str = Query("手动投放", min_length=1, max_length=80)):
+    ad = tracked_ad(store, request, product_id, {
+        "nickname": "", "platform": platform.strip() or "手动投放", "ad_style": "native-link",
+    })
+    if ad is None:
+        raise HTTPException(404, "找不到这件商品")
+    return ad
+
+
+@admin.get("/api/admin/funnel.csv")
+def admin_funnel_csv(group_by: Literal["ad", "style", "platform"] = "style"):
+    result = store.funnel(group_by)
     output = io.StringIO()
-    fields = []
-    for record in records:
-        for key in record.keys():
-            if key != "password" and key not in fields:
-                fields.append(key)
-    writer = csv.DictWriter(output, fieldnames=fields)
+    writer = csv.DictWriter(output, fieldnames=["label", *result["total"]])
     writer.writeheader()
-    for r in records:
-        writer.writerow({k: r.get(k, "") for k in fields})
-    output.seek(0)
-    filename = f"{table}_export.csv"
+    writer.writerow({"label": "合计", **result["total"]})
+    for row in result["groups"]:
+        writer.writerow({**row, "label": csv_value(row["label"])})
+    return Response(content="\ufeff" + output.getvalue(), media_type="text/csv",
+                    headers={"Content-Disposition": f"attachment; filename=funnel_{group_by}.csv",
+                             "Cache-Control": "no-store"})
+
+
+@admin.get("/api/admin/records")
+def admin_records(table: Literal["users", "feedback", "ad_events", "ad_interactions", "membership_orders"] = "ad_events",
+                  query: str = "", page: int = Query(1, ge=1),
+                  page_size: int = Query(50, ge=1, le=200)):
+    return store.page(table, query.strip(), page, page_size)
+
+
+@admin.get("/api/admin/data")
+def admin_data():
+    return store.all_records()
+
+
+@admin.get("/api/admin/export")
+def admin_export(table: Literal["users", "feedback", "ad_events", "ad_interactions", "membership_orders"] = "feedback"):
     return StreamingResponse(
-        output,
+        store.csv_chunks(table),
         media_type="text/csv",
-        headers={"Content-Disposition": f"attachment; filename={filename}"}
+        headers={"Content-Disposition": f"attachment; filename={table}_export.csv", "Cache-Control": "no-store"},
     )
 
 
-@app.get("/admin")
-async def admin_page():
-    return FileResponse(os.path.join(os.path.dirname(__file__), "admin.html"))
+@model_settings.get("/admin")
+@model_settings.get("/admin/model", include_in_schema=False)
+def admin_page(request: Request):
+    if PLUGIN_CHANNEL == "local" and request.url.path == "/admin":
+        return RedirectResponse("/admin/model", status_code=302, headers={"Cache-Control": "no-store"})
+    return FileResponse(BASE_DIR / "admin.html", headers={
+        "Cache-Control": "no-store", "Content-Security-Policy": "frame-ancestors 'none'",
+    })
+
+
+app.include_router(admin)
+app.include_router(model_settings)
 

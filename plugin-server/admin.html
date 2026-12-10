@@ -293,10 +293,27 @@ h1 {
   white-space: nowrap;
 }
 
+.pagination {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 12px 18px;
+  border-top: 1px solid var(--line);
+}
+
+.pagination[hidden] { display: none; }
+
 .table-wrap {
   width: 100%;
   overflow: auto;
 }
+
+#funnelTable { table-layout: auto; }
+#funnelTable th { white-space: nowrap; }
+#funnelTable tbody tr:first-child { background: #eef8f6; font-weight: 700; }
+#funnelTable td:first-child { white-space: normal; min-width: 120px; }
 
 table {
   width: 100%;
@@ -514,6 +531,7 @@ tbody tr:hover {
     </div>
     <nav class="nav" aria-label="后台导航">
       <button class="nav-item active" data-section="records" onclick="showSection('records')">数据记录</button>
+      <button class="nav-item" data-section="funnel" onclick="showSection('funnel')">广告效果</button>
       <button class="nav-item" data-section="model" onclick="showSection('model')">模型服务</button>
     </nav>
   </aside>
@@ -525,7 +543,7 @@ tbody tr:hover {
         <h1 id="pageTitle">数据记录</h1>
       </div>
       <div class="top-actions">
-        <button class="btn secondary" onclick="refresh()">刷新数据</button>
+        <button class="btn secondary" id="refreshBtn" onclick="refresh()">刷新数据</button>
         <button class="btn success" id="exportBtn" onclick="exportCSV()">导出 CSV</button>
       </div>
     </div>
@@ -534,15 +552,15 @@ tbody tr:hover {
       <div class="metrics">
         <div class="metric">
           <div class="metric-label">广告触发记录</div>
-          <div class="metric-value" id="adEventsMetric">0</div>
+          <div class="metric-value" id="adEventsMetric">—</div>
         </div>
         <div class="metric">
-          <div class="metric-label">反馈数据</div>
-          <div class="metric-value" id="feedbackMetric">0</div>
+          <div class="metric-label">历史问卷</div>
+          <div class="metric-value" id="feedbackMetric">—</div>
         </div>
         <div class="metric">
           <div class="metric-label">用户信息</div>
-          <div class="metric-value" id="usersMetric">0</div>
+          <div class="metric-value" id="usersMetric">—</div>
         </div>
       </div>
 
@@ -554,13 +572,15 @@ tbody tr:hover {
           </div>
           <div class="table-tabs">
             <button class="tab active" data-table="ad_events" onclick="showTable('ad_events')">广告触发</button>
-            <button class="tab" data-table="feedback" onclick="showTable('feedback')">反馈数据</button>
+            <button class="tab" data-table="ad_interactions" onclick="showTable('ad_interactions')">行为明细</button>
+            <button class="tab" data-table="membership_orders" onclick="showTable('membership_orders')">会员订单</button>
+            <button class="tab" data-table="feedback" onclick="showTable('feedback')">历史问卷</button>
             <button class="tab" data-table="users" onclick="showTable('users')">用户信息</button>
           </div>
         </div>
         <div class="filters">
-          <input class="search" id="searchInput" type="search" placeholder="搜索昵称、平台、广告标题、评论" oninput="renderTable()">
-          <span class="count" id="count"></span>
+          <input class="search" id="searchInput" type="search" aria-label="搜索当前表格" placeholder="搜索昵称、平台、广告标题、评论" oninput="searchRecords()">
+          <span class="count" id="count" role="status"></span>
         </div>
         <div class="table-wrap">
           <table id="dataTable">
@@ -569,6 +589,46 @@ tbody tr:hover {
           </table>
           <div class="empty" id="emptyState" hidden>暂无数据</div>
         </div>
+        <div class="pagination" id="pagination" hidden>
+          <button class="btn secondary" id="prevPage" onclick="loadRecords(currentPage - 1)">上一页</button>
+          <span class="count" id="pageNumber"></span>
+          <button class="btn secondary" id="nextPage" onclick="loadRecords(currentPage + 1)">下一页</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel" id="funnelPanel">
+      <form class="tool" id="shopLinkForm">
+        <div class="tool-header">
+          <label class="field">商品编号或商品网址<input required name="product" placeholder="例如 2003"></label>
+          <label class="field">投放渠道<input name="platform" maxlength="80" placeholder="例如 微信公众号"></label>
+          <button class="btn" type="submit">生成投放链接</button>
+        </div>
+        <output style="display:block;overflow-wrap:anywhere" id="shopLinkResult"></output>
+      </form>
+      <div class="tool">
+        <div class="tool-header">
+          <div>
+            <h2 class="tool-title">广告转化漏斗</h2>
+            <div class="tool-subtitle">从可追踪的广告匹配开始，每个阶段按匹配去重。订单按订单号去重，金额仅计归因商品。</div>
+          </div>
+          <label class="field">分组维度
+            <select id="funnelGroup" onchange="loadFunnel()">
+              <option value="style">展示形式</option><option value="ad">广告商品</option><option value="platform">来源平台</option>
+            </select>
+          </label>
+        </div>
+        <div class="table-wrap">
+          <table id="funnelTable" hidden>
+            <thead><tr>
+              <th>分组</th><th>匹配</th><th>可见曝光</th><th>点击</th><th>点击率</th>
+              <th>浏览商品</th><th>前往品牌官网</th><th>加购</th><th>下单</th><th>点击转化率</th><th>模拟订单数</th><th>归因金额</th>
+            </tr></thead>
+            <tbody></tbody>
+          </table>
+          <div id="funnelStatus" class="empty" role="status"></div>
+        </div>
+        <div class="tool-subtitle" style="padding:12px 18px">点击率按可见曝光计算。前往品牌官网按广告来源去重。点击转化率按点击后在本站提交订单的来源计算。</div>
       </div>
     </section>
 
@@ -609,14 +669,14 @@ tbody tr:hover {
             </div>
             <div class="field">
               <label for="apiKey">API Key</label>
-              <input id="apiKey" type="password" autocomplete="new-password" placeholder="留空则沿用已保存密钥">
+              <input id="apiKey" type="password" autocomplete="new-password" placeholder="沿用原地址可留空，更换地址请填写">
             </div>
           </div>
           <div class="form-actions">
             <button class="btn secondary" id="testModelBtn" onclick="testModelConfig()">测试连接</button>
             <button class="btn" id="saveModelBtn" onclick="saveModelConfig()">保存配置</button>
           </div>
-          <div class="status" id="modelStatus"></div>
+          <div class="status" id="modelStatus" role="status"></div>
         </div>
 
         <div class="tool">
@@ -666,7 +726,7 @@ tbody tr:hover {
 
 <script>
 const providerPresets = {
-  oneapi: { provider: 'OneAPI', base_url: 'https://oneapi-comate.baidu-int.com/v1', model: 'DeepSeek-V4-Flash' },
+  oneapi: { provider: 'OneAPI', base_url: '', model: '' },
   openai: { provider: 'OpenAI', base_url: 'https://api.openai.com/v1', model: 'gpt-4.1-mini' },
   deepseek: { provider: 'DeepSeek', base_url: 'https://api.deepseek.com', model: 'deepseek-chat' },
   dashscope: { provider: '通义千问 DashScope', base_url: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-plus' },
@@ -677,11 +737,22 @@ const providerPresets = {
 
 const tableNames = {
   ad_events: '广告触发记录',
-  feedback: '反馈数据',
+  ad_interactions: '广告与商城行为明细',
+  membership_orders: '会员订单',
+  feedback: '历史问卷',
   users: '用户信息',
 };
 
 const fieldNames = {
+  tracking_id: '归因编号',
+  product_title: '广告商品',
+  product_id: '商品 ID',
+  event: '事件',
+  event_id: '事件编号',
+  order_id: '模拟订单号',
+  quantity: '数量',
+  items: '订单商品',
+  amount_fen: '归因金额（分）',
   nickname: '昵称',
   platform: '平台',
   url: '页面地址',
@@ -691,8 +762,10 @@ const fieldNames = {
   ad_id: '广告 ID',
   ad_title: '广告标题',
   ad_description: '广告描述',
+  ad_recommendation: '文字链推荐语',
   ad_category: '广告品类',
   ad_link: '广告链接',
+  ad_style: '实验分组',
   timestamp: '时间',
   gender: '性别',
   age_range: '年龄',
@@ -704,8 +777,12 @@ const fieldNames = {
 
 let currentSection = 'records';
 let currentTab = 'ad_events';
-let data = { users: [], feedback: [], ad_events: [] };
-let modelConfig = {};
+let currentPage = 1;
+let recordsRequest;
+let funnelRequest;
+let searchTimer;
+let modelConfig;
+let modelBusy = false;
 
 function escapeHtml(value) {
   return String(value ?? '')
@@ -721,39 +798,71 @@ function setBusy(buttonId, busy) {
   if (button) button.disabled = busy;
 }
 
+function setModelBusy(busy) {
+  modelBusy = busy;
+  setBusy('testModelBtn', busy || !modelConfig);
+  setBusy('saveModelBtn', busy || !modelConfig);
+  document.querySelectorAll('#modelPanel input, #modelPanel select').forEach(input => {
+    input.disabled = busy || !modelConfig;
+  });
+  setBusy('refreshBtn', currentSection === 'model' && busy);
+}
+
 function showSection(section) {
   currentSection = section;
   document.querySelectorAll('.nav-item').forEach(item => {
     item.classList.toggle('active', item.dataset.section === section);
   });
   document.getElementById('recordsPanel').classList.toggle('active', section === 'records');
+  document.getElementById('funnelPanel').classList.toggle('active', section === 'funnel');
   document.getElementById('modelPanel').classList.toggle('active', section === 'model');
-  document.getElementById('pageTitle').textContent = section === 'records' ? '数据记录' : '模型服务';
-  document.getElementById('exportBtn').style.display = section === 'records' ? '' : 'none';
+  document.getElementById('pageTitle').textContent = {records: '数据记录', funnel: '广告效果', model: '模型服务'}[section];
+  document.getElementById('exportBtn').style.display = section === 'model' ? 'none' : '';
+  document.getElementById('refreshBtn').textContent = section === 'model' ? '刷新配置' : '刷新数据';
+  setBusy('refreshBtn', section === 'model' && modelBusy);
+  if (section === 'model' && !modelConfig) loadModelConfig();
+  if (section === 'funnel') loadFunnel();
+  if (section === 'records') loadRecords(currentPage);
 }
 
-async function refresh() {
-  await Promise.all([loadData(), loadModelConfig()]);
+function refresh() {
+  if (currentSection === 'model') loadModelConfig();
+  else if (currentSection === 'funnel') loadFunnel();
+  else loadRecords(currentPage);
 }
 
-async function loadData() {
-  const resp = await fetch('/api/admin/data');
-  data = await resp.json();
-  renderMetrics();
-  renderTable();
+function adminUrl(path) {
+  return location.pathname === '/shop/admin/' ? path.replace('/api/admin/', '/shop/admin/api/') : path;
+}
+
+async function getJSON(url, options) {
+  const resp = await fetch(adminUrl(url), { cache: 'no-store', ...options });
+  if (!resp.ok) {
+    const body = await resp.json().catch(() => ({}));
+    throw new Error(typeof body.detail === 'string' ? body.detail : `请求失败（${resp.status}）`);
+  }
+  return resp.json();
 }
 
 async function loadModelConfig() {
-  const resp = await fetch('/api/admin/model-config');
-  modelConfig = await resp.json();
-  fillModelForm(modelConfig);
-  renderModelConfig(modelConfig);
+  if (modelBusy) return;
+  setModelBusy(true);
+  try {
+    modelConfig = await getJSON('/api/admin/model-config');
+    fillModelForm(modelConfig);
+    renderModelConfig(modelConfig);
+    document.getElementById('modelStatus').className = 'status';
+  } catch (error) {
+    showModelStatus(`配置读取失败，点击刷新重试。${error.message}`, 'error');
+  } finally {
+    setModelBusy(false);
+  }
 }
 
-function renderMetrics() {
-  document.getElementById('adEventsMetric').textContent = data.ad_events?.length || 0;
-  document.getElementById('feedbackMetric').textContent = data.feedback?.length || 0;
-  document.getElementById('usersMetric').textContent = data.users?.length || 0;
+function renderMetrics(counts) {
+  document.getElementById('adEventsMetric').textContent = counts.ad_events;
+  document.getElementById('feedbackMetric').textContent = counts.feedback;
+  document.getElementById('usersMetric').textContent = counts.users;
 }
 
 function showTable(tab) {
@@ -762,38 +871,66 @@ function showTable(tab) {
     item.classList.toggle('active', item.dataset.table === tab);
   });
   document.getElementById('searchInput').value = '';
-  renderTable();
+  document.getElementById('tableTitle').textContent = tableNames[tab];
+  loadRecords(1);
 }
 
-function getFilteredItems() {
-  const items = data[currentTab] || [];
-  const query = document.getElementById('searchInput').value.trim().toLowerCase();
-  if (!query) return items;
-  return items.filter(item => Object.values(item).some(value => String(value ?? '').toLowerCase().includes(query)));
+function searchRecords() {
+  recordsRequest?.abort();
+  clearTimeout(searchTimer);
+  currentPage = 1;
+  document.getElementById('count').textContent = '正在搜索…';
+  document.getElementById('pagination').hidden = true;
+  searchTimer = setTimeout(() => loadRecords(1), 200);
 }
 
-function renderTable() {
-  const items = getFilteredItems();
-  const allItems = data[currentTab] || [];
+async function loadRecords(page) {
+  clearTimeout(searchTimer);
+  recordsRequest?.abort();
+  const controller = new AbortController();
+  recordsRequest = controller;
+  const query = document.getElementById('searchInput').value.trim();
+  const params = new URLSearchParams({table: currentTab, query, page});
+  const count = document.getElementById('count');
   const table = document.getElementById('dataTable');
   const empty = document.getElementById('emptyState');
-  const title = tableNames[currentTab] || currentTab;
-  document.getElementById('tableTitle').textContent = title;
-  document.getElementById('count').textContent = `显示 ${items.length} / ${allItems.length} 条`;
-
-  if (!items.length) {
-    table.querySelector('thead').innerHTML = '';
-    table.querySelector('tbody').innerHTML = '';
-    empty.hidden = false;
-    return;
-  }
-
+  count.textContent = '正在加载…';
+  document.getElementById('pagination').hidden = true;
   empty.hidden = true;
+  table.hidden = true;
+  try {
+    const result = await getJSON(`/api/admin/records?${params}`, { signal: controller.signal });
+    if (controller.signal.aborted) return;
+    currentPage = result.page;
+    renderMetrics(result.counts);
+    count.textContent = query ? `找到 ${result.total} 条，共 ${result.counts[currentTab]} 条` : `共 ${result.total} 条`;
+    if (result.items.length) {
+      renderTable(table, result.items);
+      table.hidden = false;
+    } else {
+      empty.textContent = query ? '没有符合条件的记录' : '暂无数据';
+      empty.hidden = false;
+    }
+    const pages = Math.ceil(result.total / result.page_size);
+    document.getElementById('pageNumber').textContent = `第 ${currentPage} / ${pages} 页`;
+    document.getElementById('prevPage').disabled = currentPage <= 1;
+    document.getElementById('nextPage').disabled = currentPage >= pages;
+    document.getElementById('pagination').hidden = pages <= 1;
+  } catch (error) {
+    if (controller.signal.aborted) return;
+    count.textContent = '读取失败';
+    empty.textContent = `${error.message}。点击刷新数据重试。`;
+    empty.hidden = false;
+  }
+}
+
+function renderTable(table, items) {
   const keys = [...new Set(items.flatMap(item => Object.keys(item)))].filter(key => key !== 'password');
-  table.querySelector('thead').innerHTML = '<tr>' + keys.map(key => `<th>${escapeHtml(fieldNames[key] || key)}</th>`).join('') + '</tr>';
+  table.style.minWidth = `${keys.length * 140}px`;
+  table.querySelector('thead').innerHTML = '<tr>' + keys.map(key => `<th scope="col">${escapeHtml(fieldNames[key] || key)}</th>`).join('') + '</tr>';
   table.querySelector('tbody').innerHTML = items.map(item =>
     '<tr>' + keys.map(key => {
-      const raw = String(item[key] ?? '');
+      const raw = Array.isArray(item[key]) ? JSON.stringify(item[key]) : String(item[key] ?? '');
       const display = raw.length > 90 ? raw.slice(0, 90) + '...' : raw;
       return `<td title="${escapeHtml(raw)}">${escapeHtml(display)}</td>`;
     }).join('') + '</tr>'
@@ -801,7 +938,45 @@ function renderTable() {
 }
 
 function exportCSV() {
-  window.open(`/api/admin/export?table=${encodeURIComponent(currentTab)}`);
+  if (currentSection === 'funnel') {
+    window.location.assign(adminUrl('/api/admin/funnel.csv?group_by=' + encodeURIComponent(document.getElementById('funnelGroup').value)));
+    return;
+  }
+  window.location.assign(adminUrl(`/api/admin/export?table=${encodeURIComponent(currentTab)}`));
+}
+
+async function loadFunnel() {
+  funnelRequest?.abort();
+  const controller = new AbortController();
+  funnelRequest = controller;
+  const group = document.getElementById('funnelGroup').value;
+  const table = document.getElementById('funnelTable');
+  const status = document.getElementById('funnelStatus');
+  table.hidden = true;
+  status.hidden = false;
+  status.textContent = '正在加载…';
+  try {
+    const result = await getJSON('/api/admin/funnel?group_by=' + group, {signal: controller.signal});
+    if (controller.signal.aborted) return;
+    if (!result.total.matched) {
+      status.textContent = '尚未收到可追踪的广告匹配';
+      return;
+    }
+    const ratio = (value, base) => base ? (100 * value / base).toFixed(1) + '%' : '—';
+    const styles = {'native-link': '原生文字链接', card: '独立广告卡片'};
+    const rows = [{label: '合计', ...result.total}, ...result.groups];
+    table.querySelector('tbody').innerHTML = rows.map(row => {
+      const label = group === 'style' && Object.hasOwn(styles, row.label) ? styles[row.label] : row.label;
+      const cells = [label || '未标注', row.matched, row.impressions, row.clicks, ratio(row.seen_clicks, row.impressions),
+        row.product_views, row.official_clicks, row.cart_adds, row.purchasers, ratio(row.purchasers, row.clicks), row.orders,
+        (row.amount_fen / 100).toLocaleString('zh-CN', {style:'currency', currency:'CNY'})];
+      return '<tr>' + cells.map(value => '<td>' + escapeHtml(value) + '</td>').join('') + '</tr>';
+    }).join('');
+    table.hidden = false;
+    status.hidden = true;
+  } catch (error) {
+    if (!controller.signal.aborted) status.textContent = error.message + '。点击刷新数据重试。';
+  }
 }
 
 function fillModelForm(config) {
@@ -846,18 +1021,16 @@ function showModelStatus(message, type = 'ok') {
 }
 
 async function requestModelEndpoint(url, payload) {
-  const resp = await fetch(url, {
+  return getJSON(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
-  const body = await resp.json().catch(() => ({}));
-  if (!resp.ok) throw new Error(body.detail || '请求失败');
-  return body;
 }
 
 async function testModelConfig() {
-  setBusy('testModelBtn', true);
+  if (modelBusy) return;
+  setModelBusy(true);
   showModelStatus('正在测试连接...', 'ok');
   try {
     const body = await requestModelEndpoint('/api/admin/model-config/test', collectModelPayload());
@@ -865,12 +1038,13 @@ async function testModelConfig() {
   } catch (err) {
     showModelStatus(err.message, 'error');
   } finally {
-    setBusy('testModelBtn', false);
+    setModelBusy(false);
   }
 }
 
 async function saveModelConfig() {
-  setBusy('saveModelBtn', true);
+  if (modelBusy) return;
+  setModelBusy(true);
   showModelStatus('正在保存配置...', 'ok');
   try {
     const body = await requestModelEndpoint('/api/admin/model-config', collectModelPayload());
@@ -881,11 +1055,33 @@ async function saveModelConfig() {
   } catch (err) {
     showModelStatus(err.message, 'error');
   } finally {
-    setBusy('saveModelBtn', false);
+    setModelBusy(false);
   }
 }
 
-refresh();
+const shopLinkForm = document.getElementById('shopLinkForm');
+shopLinkForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  const result = document.getElementById('shopLinkResult');
+  const raw = shopLinkForm.elements.product.value.trim();
+  const id = raw.match(/^(?:https?:\/\/[^/?#]+\/shop\/products\/)?([1-9]\d*)\/?(?:[?#].*)?$/)?.[1];
+  if (!id) { result.textContent = '请输入商品编号或商品详情页网址。'; return; }
+  result.textContent = '正在生成…';
+  const button = shopLinkForm.querySelector('button');
+  button.disabled = true;
+  try {
+    const params = new URLSearchParams({platform: shopLinkForm.elements.platform.value.trim() || '手动投放'});
+    const ad = await getJSON('/api/admin/shop-link/' + id + '?' + params, {method: 'POST'});
+    result.textContent = ad.link;
+    const selection = window.getSelection();
+    if (selection) selection.selectAllChildren(result);
+  } catch (err) { result.textContent = err.message; }
+  finally { button.disabled = false; }
+});
+
+if (location.pathname === '/admin/model') showSection('model');
+else if (location.pathname === '/shop/admin/') showSection('funnel');
+else refresh();
 </script>
 </body>
 </html>
