@@ -9,6 +9,22 @@
 - **文字链接组**在 AI 回复末尾看到一句与本轮话题相关的推荐语，点击其中的商品名称即可查看详情。
 - **独立卡片组**在 AI 回复下方看到一张单独呈现的卡片，上面有商品图片、名称和价格，点击卡片即可查看详情。
 
+## 适配的对话平台
+
+插件 1.7.0 版已适配 **41 个 AI 网页平台**。同一产品的不同访问入口合并计数。
+
+| 常见使用场景 | 平台 |
+| --- | --- |
+| 通用对话 | ChatGPT、Claude、Gemini、DeepSeek、豆包、千问（通义千问 / Qwen）、Kimi、腾讯元宝、百度文心（文心一言）、讯飞星火、智谱清言（Z.ai）、百川 AI、商量（SenseChat）、Grok、Meta AI、Le Chat（Mistral AI）、Reka |
+| 搜索与知识整理 | 纳米 AI、360 搜索 Agent、秘塔 AI 搜索、知乎直答、Perplexity、You.com、Phind、NotebookLM、腾讯 ima |
+| 办公与任务辅助 | WorkBuddy（含 CodeBuddy 的 Agents 工作台）、Microsoft Copilot、MiniMax（含海螺 AI）、天工（Skywork）、Monica、Sider |
+| 多模型对话与开发 | Poe、HuggingChat、OpenRouter、Arena（LMArena）、Google AI Studio |
+| 个人助理与角色对话 | 问小白（含 Pro）、Dola（原 Cici）、Pi、Character.AI |
+
+## 实验商城与商品范围
+
+截至 2026 年 12 月 11 日，「有点东西」实验商城共列出 **11,300 款商品**。将同款商品的不同规格分别计数，目录共有 **14,019 个商品条目**。商品覆盖 **22 个大类**，包括手机数码、家居日用、食品饮料、运动户外、图书阅读、品牌会员和数字服务等。[浏览实验商城](https://shop.kyan.uno/shop/#catalog)
+
 ## 实验流程
 
 1. 开始前，研究者应向参与者说明插件会使用本轮对话片段、所在平台和页面地址，并用昵称关联广告及后续操作，征得知情同意。参与者注册研究账号后，可随时暂停商品推荐。
