@@ -1,42 +1,28 @@
-# 有点东西 · 线上版
+# 有点东西 · AI 对话中的商品广告实验
 
-浏览器扩展在支持的 AI 对话页推荐有点东西商城的商品，提供文字链和商品卡片。文字链使用本轮提问、AI 回复和商品规格生成推荐语，卡片显示对应商品主图。广告链接跳到独立商品页并记录来源。
+当参与者向 AI 咨询商品时，回复末尾的一句推荐语和一张独立的商品卡片，哪种形式更容易被点开？「有点东西」让研究者在参与者日常使用的 AI 对话平台上比较这两种形式，并观察点击之后的浏览、加购和模拟下单行为。
 
-[官方安装页](https://ad.kyan.uno/extension/) · [GitHub 安装包](https://github.com/kyanray-dev/ADS/raw/refs/heads/main/plugin-server/downloads/plugin.zip) · [商城](https://shop.kyan.uno/) · [本地版仓库](https://github.com/kyanray-dev/ADS-LOCAL)
+## 实验设计
 
-## 安装与构建
+实验以参与者账号为分组单位。新账号按注册顺序交替进入文字链接组和独立卡片组，同一账号在后续对话和不同平台上保持原分组。两组使用相同的商品目录和匹配规则，每条推荐都标有「广告」。
 
-当前版本为 **1.7.0**，连接 `https://ad.kyan.uno`。解压安装包后，在 Chrome 或 Edge 的扩展管理页打开开发者模式，选择「加载已解压的扩展程序」。也可以直接加载仓库的 `plugin/` 目录。
+- **文字链接组**在 AI 回复末尾看到一句与本轮话题相关的推荐语，点击其中的商品名称即可查看详情。
+- **独立卡片组**在 AI 回复下方看到一张单独呈现的卡片，上面有商品图片、名称和价格，点击卡片即可查看详情。
 
-修改前端后，从仓库根目录重新构建线上安装包。
+## 实验流程
 
-```sh
-python3 plugin-server/build_plugin.py --variant online
-```
+1. 开始前，研究者应向参与者说明插件会使用本轮对话片段、所在平台和页面地址，并用昵称关联广告及后续操作，征得知情同意。参与者注册研究账号后，可随时暂停商品推荐。
+2. 参与者在豆包、Kimi、ChatGPT 等支持的平台照常交流，例如询问如何挑选适合通勤的降噪耳机。插件依据本轮提问和 AI 回复片段从实验商城选品，匹配到合适商品时才按分组展示广告。
+3. 参与者可以继续对话，也可以点开广告进入商品详情页，自行决定是否加入购物车或提交模拟订单。实验商城下单无需付款。
 
-## 推荐服务
+## 观察指标与组间比较
 
-`plugin-server/` 包含 FastAPI 服务、商品目录、商城素材和发布脚本。需要 Python 3.11+。从仓库根目录启动开发实例。
+当对话页面可见，且广告至少有一半进入可视区域时，该次推荐计为一次可见曝光。这个指标反映参与者有机会看到广告。
 
-```sh
-python3 -m venv .venv
-.venv/bin/python -m pip install -r plugin-server/requirements.txt
-.venv/bin/python -m uvicorn server:app --app-dir plugin-server --host 127.0.0.1 --port 8126
-```
+| 指标 | 以单次推荐为单位的计算口径 |
+| --- | --- |
+| 可见曝光率 | 成功匹配的推荐中，达到可见曝光条件的比例 |
+| 点击率 | 有可见曝光记录的推荐中，被点击的比例 |
+| 点击后下单率 | 被点击的推荐中，关联到至少一笔模拟订单的比例 |
 
-服务可根据商品、品类或规格直接匹配目录。配置 OpenAI 兼容模型后，模型可从目录候选中协助选择商品，并为文字链挑选贴合对话的商品事实。模型设置可通过后台保存，也可用 `ONEAPI_BASE_URL`、`AD_MODEL`、`ONEAPI_API_KEY` 配置。模型启用时，相关对话片段会发送到配置的模型端点。部署参数见 `plugin-server/.env.example`。
-
-线上研究后台使用 `ADS_ADMIN_USER` 与 `ADS_ADMIN_PASSWORD`。同一个广告编号关联展示、点击、商品浏览、加购和下单。可在后台对照文字链文案与行为明细。[线上效果后台](https://shop.kyan.uno/shop/admin/)
-
-## 发布与验证
-
-`plugin-server/deploy/` 含 Nginx 和服务发布模板。同步发布前需要部署服务器的 SSH 权限。使用 `--host` 或 `ADS_SYNC_HOST` 传入地址，用 `--key` 指定已有的 SSH 密钥文件。
-
-```sh
-.venv/bin/python plugin-server/deploy/sync_store.py sync --check
-.venv/bin/python -m unittest discover -s plugin-server/tests
-.venv/bin/python -m unittest discover -s Ads/tests
-.venv/bin/python -m unittest discover -s plugin-server/deploy -p 'test_*.py'
-```
-
-浏览器测试使用 Playwright 和 Chromium。安装 `playwright-core` 后，设置 `CHROMIUM_PATH` 指向本机 Chrome 或 Edge，再运行 `node --test plugin/tests/*.test.cjs`。
+结合商品详情浏览和加购记录，可以判断两组的行为差异主要出现在哪一步。同一参与者可能接触多次推荐，比较时可先按参与者汇总，再结合招募时段、所用平台和推荐商品的差异解释结果。
